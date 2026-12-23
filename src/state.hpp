@@ -240,6 +240,8 @@ struct BusState
     Byte interrupt_flags = 0;
     Byte serial_data = 0;
     Byte serial_control = 0;
+    Byte serial_bits_remaining = 0;
+    unsigned serial_clock_countdown = 0;
     Byte dma_register = 0;
     bool dma_active = false;
     Byte dma_startup_mcycles = 0;

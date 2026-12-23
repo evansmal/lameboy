@@ -28,10 +28,6 @@ constexpr Byte kDaaLowAdjust = 0x06;
 constexpr Byte kDaaLowThreshold = 0x09;
 constexpr Byte kDaaHighThreshold = 0x99;
 
-constexpr unsigned kCbRegCycles = 8;
-constexpr unsigned kCbBitMemCycles = 12;
-constexpr unsigned kCbMemCycles = 16;
-
 constexpr Byte RotateLeftThroughCarry(Byte value, bool carry_in) noexcept
 {
     return static_cast<Byte>((std::rotl(value, 1) & kClearBit0Mask) |
@@ -107,9 +103,28 @@ Byte CPU::PendingInterrupts(Memory &memory) const noexcept
                              InterruptBitMask);
 }
 
+void CPU::TickM(Memory &memory) noexcept
+{
+    memory.TickCpuCycle(4);
+    step_cycles_ += 4;
+}
+
+Byte CPU::ReadCycle(Memory &memory, Word address) noexcept
+{
+    const Byte value = memory.Read(address);
+    TickM(memory);
+    return value;
+}
+
+void CPU::WriteCycle(Memory &memory, Word address, Byte value) noexcept
+{
+    memory.Write(address, value);
+    TickM(memory);
+}
+
 Byte CPU::Fetch8(Memory &memory) noexcept
 {
-    const Byte value = memory.Read(registers.pc);
+    const Byte value = ReadCycle(memory, registers.pc);
     if (halt_bug_)
     {
         halt_bug_ = false;
@@ -131,16 +146,16 @@ Word CPU::Fetch16(Memory &memory) noexcept
 void CPU::Push16(Memory &memory, Word value) noexcept
 {
     registers.sp = static_cast<Word>(registers.sp - 1);
-    memory.Write(registers.sp, static_cast<Byte>(value >> 8));
+    WriteCycle(memory, registers.sp, static_cast<Byte>(value >> 8));
     registers.sp = static_cast<Word>(registers.sp - 1);
-    memory.Write(registers.sp, static_cast<Byte>(value & kByteMask));
+    WriteCycle(memory, registers.sp, static_cast<Byte>(value & kByteMask));
 }
 
 Word CPU::Pop16(Memory &memory) noexcept
 {
-    const Byte low = memory.Read(registers.sp);
+    const Byte low = ReadCycle(memory, registers.sp);
     registers.sp = static_cast<Word>(registers.sp + 1);
-    const Byte high = memory.Read(registers.sp);
+    const Byte high = ReadCycle(memory, registers.sp);
     registers.sp = static_cast<Word>(registers.sp + 1);
     return static_cast<Word>(low | (static_cast<Word>(high) << 8));
 }
@@ -163,7 +178,7 @@ Byte CPU::GetR8(Memory &memory, Reg8 index) noexcept
     case L:
         return registers.l;
     case MemHL:
-        return memory.Read(HL());
+        return ReadCycle(memory, HL());
     case A:
         return registers.a;
     }
@@ -194,7 +209,7 @@ void CPU::SetR8(Memory &memory, Reg8 index, Byte value) noexcept
         registers.l = value;
         return;
     case MemHL:
-        memory.Write(HL(), value);
+        WriteCycle(memory, HL(), value);
         return;
     case A:
         registers.a = value;
@@ -408,7 +423,7 @@ void CPU::ExecuteDaa() noexcept
     SetFlags(a == 0, subtract, false, carry);
 }
 
-unsigned CPU::ExecuteCb(Memory &memory) noexcept
+void CPU::ExecuteCb(Memory &memory) noexcept
 {
     const Byte cb = Fetch8(memory);
     const Reg8 reg = static_cast<Reg8>(cb & kRegisterMask);
@@ -450,33 +465,82 @@ unsigned CPU::ExecuteCb(Memory &memory) noexcept
 
         SetR8(memory, reg, result.value);
         SetFlags(result.value == 0, false, false, result.carry);
-        return (reg == Reg8::MemHL) ? kCbMemCycles : kCbRegCycles;
+        break;
     }
     case Bit:
     {
         const Byte value = GetR8(memory, reg);
         const bool zero = ((value >> bit) & kBit0Mask) == 0;
         SetFlags(zero, false, true, FlagC());
-        return (reg == Reg8::MemHL) ? kCbBitMemCycles : kCbRegCycles;
+        break;
     }
     case Res:
     {
         const Byte value = static_cast<Byte>(GetR8(memory, reg) & ~(1u << bit));
         SetR8(memory, reg, value);
-        return (reg == Reg8::MemHL) ? kCbMemCycles : kCbRegCycles;
+        break;
     }
     case Set:
     {
         const Byte value = static_cast<Byte>(GetR8(memory, reg) | (1u << bit));
         SetR8(memory, reg, value);
-        return (reg == Reg8::MemHL) ? kCbMemCycles : kCbRegCycles;
+        break;
     }
     }
-    std::unreachable();
+}
+
+void CPU::ServiceInterrupt(Memory &memory) noexcept
+{
+    ime = false;
+    ei_pending_ = false;
+
+    // Two internal wait M-cycles before the PC pushes.
+    TickM(memory);
+    TickM(memory);
+
+    // Push PC high byte. If SP points at 0xFFFF this write lands on IE and
+    // can change/cancel the interrupt being dispatched, so pending interrupts
+    // are re-sampled afterwards.
+    registers.sp = static_cast<Word>(registers.sp - 1);
+    WriteCycle(memory, registers.sp, static_cast<Byte>(registers.pc >> 8));
+
+    const Byte refreshed_pending = static_cast<Byte>(
+        memory.Read(InterruptEnableAddress) & memory.Read(InterruptFlagsAddress) &
+        InterruptBitMask);
+    unsigned index = 0;
+    bool cancelled = false;
+    if (refreshed_pending == 0)
+    {
+        cancelled = true;
+    }
+    else
+    {
+        index = static_cast<unsigned>(std::countr_zero(static_cast<unsigned>(refreshed_pending)));
+    }
+
+    // Push PC low byte. A write here (SP = 1 -> 0xFFFF) is too late to cancel
+    // the dispatch.
+    registers.sp = static_cast<Word>(registers.sp - 1);
+    WriteCycle(memory, registers.sp, static_cast<Byte>(registers.pc & kByteMask));
+
+    // Final cycle: clear the serviced IF bit and jump to the vector. A
+    // cancelled dispatch leaves IF untouched and ends up at address 0.
+    if (cancelled)
+    {
+        registers.pc = 0;
+    }
+    else
+    {
+        const Byte interrupt_flags = memory.Read(InterruptFlagsAddress);
+        memory.Write(InterruptFlagsAddress, static_cast<Byte>(interrupt_flags & ~(1u << index)));
+        registers.pc = static_cast<Word>(InterruptVectorBase + InterruptVectorStride * index);
+    }
+    TickM(memory);
 }
 
 unsigned CPU::Step(Memory &memory) noexcept
 {
+    step_cycles_ = 0;
     registers.f = static_cast<Byte>(registers.f & FlagStorageMask);
 
     if (halted)
@@ -484,8 +548,15 @@ unsigned CPU::Step(Memory &memory) noexcept
         if (PendingInterrupts(memory) != 0)
         {
             halted = false;
+            TickM(memory);
+            return step_cycles_;
         }
-        return HaltedStepCycles;
+        TickM(memory);
+        if (PendingInterrupts(memory) != 0)
+        {
+            halted = false;
+        }
+        return step_cycles_;
     }
 
     const Byte interrupt_enable = memory.Read(InterruptEnableAddress);
@@ -493,15 +564,8 @@ unsigned CPU::Step(Memory &memory) noexcept
     const Byte pending = static_cast<Byte>(interrupt_enable & interrupt_flags & InterruptBitMask);
     if (ime && pending != 0)
     {
-        const unsigned index =
-            static_cast<unsigned>(std::countr_zero(static_cast<unsigned>(pending)));
-        ime = false;
-        ei_pending_ = false;
-        memory.Write(InterruptFlagsAddress,
-                     static_cast<Byte>(interrupt_flags & ~(1u << index)));
-        Push16(memory, registers.pc);
-        registers.pc = static_cast<Word>(InterruptVectorBase + InterruptVectorStride * index);
-        return InterruptServiceCycles;
+        ServiceInterrupt(memory);
+        return step_cycles_;
     }
 
     const bool apply_pending_ei = ei_pending_;
@@ -509,11 +573,10 @@ unsigned CPU::Step(Memory &memory) noexcept
     bool was_ei = false;
 
     const Byte opcode = Fetch8(memory);
-    unsigned cycles = 4;
 
     if (opcode == kCbPrefixOpcode)
     {
-        cycles = ExecuteCb(memory);
+        ExecuteCb(memory);
     }
     else if (opcode >= 0x40 && opcode <= 0x7F)
     {
@@ -527,7 +590,6 @@ unsigned CPU::Step(Memory &memory) noexcept
             {
                 halted = true;
             }
-            cycles = 4;
         }
         else
         {
@@ -535,7 +597,6 @@ unsigned CPU::Step(Memory &memory) noexcept
             const Reg8 src = static_cast<Reg8>(opcode & kRegisterMask);
             const Byte value = GetR8(memory, src);
             SetR8(memory, dst, value);
-            cycles = (dst == Reg8::MemHL || src == Reg8::MemHL) ? 8u : 4u;
         }
     }
     else if (opcode >= 0x80 && opcode <= 0xBF)
@@ -545,13 +606,12 @@ unsigned CPU::Step(Memory &memory) noexcept
         const Reg8 src = static_cast<Reg8>(opcode & kRegisterMask);
         const Byte value = GetR8(memory, src);
         AluOp(operation, value);
-        cycles = (src == Reg8::MemHL) ? 8u : 4u;
     }
     else if (opcode < 0x40 && (opcode & kRegisterMask) == 0x06u) // LD r,n
     {
         const Reg8 index = static_cast<Reg8>((opcode >> kOpcodeRegShift) & kRegisterMask);
-        SetR8(memory, index, Fetch8(memory));
-        cycles = (index == Reg8::MemHL) ? 12u : 8u;
+        const Byte value = Fetch8(memory);
+        SetR8(memory, index, value);
     }
     else if (opcode < 0x40 &&
              ((opcode & kRegisterMask) == 0x04u || (opcode & kRegisterMask) == 0x05u)) // INC/DEC r
@@ -565,19 +625,18 @@ unsigned CPU::Step(Memory &memory) noexcept
         {
             DecR8(memory, index);
         }
-        cycles = (index == Reg8::MemHL) ? 12u : 4u;
     }
     else if (opcode < 0x40 && (opcode & 0x0Fu) == 0x01u) // LD rr,nn
     {
         const Reg16 index = static_cast<Reg16>((opcode >> kOpcodePairShift) & kPairMask);
         SetR16(index, Fetch16(memory));
-        cycles = 12;
     }
     else if (opcode < 0x40 &&
              ((opcode & 0x0Fu) == 0x03u || (opcode & 0x0Fu) == 0x0Bu)) // INC/DEC rr
     {
         const Reg16 index = static_cast<Reg16>((opcode >> kOpcodePairShift) & kPairMask);
         const Word value = GetR16(index);
+        TickM(memory);
         if ((opcode & 0x0Fu) == 0x03u)
         {
             SetR16(index, static_cast<Word>(value + 1));
@@ -586,7 +645,6 @@ unsigned CPU::Step(Memory &memory) noexcept
         {
             SetR16(index, static_cast<Word>(value - 1));
         }
-        cycles = 8;
     }
     else if (opcode < 0x40 && (opcode & 0x0Fu) == 0x09u) // ADD HL,rr
     {
@@ -597,58 +655,57 @@ unsigned CPU::Step(Memory &memory) noexcept
         const bool half_carry = ((hl & kPageOffsetMask) + (rr & kPageOffsetMask)) > kPageOffsetMask;
         const bool carry = result > 0xFFFFu;
         const bool z = FlagZ();
+        TickM(memory);
         SetHL(static_cast<Word>(result & 0xFFFFu));
         SetFlags(z, false, half_carry, carry);
-        cycles = 8;
     }
     else
     {
         switch (opcode)
         {
         case 0x00: // NOP
-            cycles = 4;
             break;
         case 0x02: // LD (BC),A
-            memory.Write(GetR16(Reg16::BC), registers.a);
-            cycles = 8;
+            WriteCycle(memory, GetR16(Reg16::BC), registers.a);
             break;
         case 0x07: // RLCA
         case 0x0F: // RRCA
         case 0x17: // RLA
         case 0x1F: // RRA
             RotateA(opcode);
-            cycles = 4;
             break;
         case 0x08: // LD (a16),SP
         {
             const Word address = Fetch16(memory);
-            memory.Write(address, static_cast<Byte>(registers.sp & kByteMask));
-            memory.Write(static_cast<Word>(address + 1), static_cast<Byte>(registers.sp >> 8));
-            cycles = 20;
+            WriteCycle(memory, address, static_cast<Byte>(registers.sp & kByteMask));
+            WriteCycle(memory, static_cast<Word>(address + 1), static_cast<Byte>(registers.sp >> 8));
             break;
         }
         case 0x0A: // LD A,(BC)
-            registers.a = memory.Read(GetR16(Reg16::BC));
-            cycles = 8;
+            registers.a = ReadCycle(memory, GetR16(Reg16::BC));
             break;
         case 0x10: // STOP (treat as 2-byte NOP)
-            (void)Fetch8(memory);
-            cycles = 4;
+            if (halt_bug_)
+            {
+                halt_bug_ = false;
+            }
+            else
+            {
+                registers.pc = static_cast<Word>(registers.pc + 1);
+            }
             break;
         case 0x12: // LD (DE),A
-            memory.Write(GetR16(Reg16::DE), registers.a);
-            cycles = 8;
+            WriteCycle(memory, GetR16(Reg16::DE), registers.a);
             break;
         case 0x18: // JR e
         {
             const SByte offset = static_cast<SByte>(Fetch8(memory));
+            TickM(memory);
             registers.pc = static_cast<Word>(static_cast<int>(registers.pc) + offset);
-            cycles = 12;
             break;
         }
         case 0x1A: // LD A,(DE)
-            registers.a = memory.Read(GetR16(Reg16::DE));
-            cycles = 8;
+            registers.a = ReadCycle(memory, GetR16(Reg16::DE));
             break;
         case 0x20: // JR NZ,e
         case 0x28: // JR Z,e
@@ -659,63 +716,51 @@ unsigned CPU::Step(Memory &memory) noexcept
             const Condition condition = static_cast<Condition>((opcode - 0x20u) >> 3);
             if (CheckCondition(condition))
             {
+                TickM(memory);
                 registers.pc = static_cast<Word>(static_cast<int>(registers.pc) + offset);
-                cycles = 12;
-            }
-            else
-            {
-                cycles = 8;
             }
             break;
         }
         case 0x22: // LD (HL+),A
         {
             const Word hl = HL();
-            memory.Write(hl, registers.a);
+            WriteCycle(memory, hl, registers.a);
             SetHL(static_cast<Word>(hl + 1));
-            cycles = 8;
             break;
         }
         case 0x27: // DAA
             ExecuteDaa();
-            cycles = 4;
             break;
         case 0x2A: // LD A,(HL+)
         {
             const Word hl = HL();
-            registers.a = memory.Read(hl);
+            registers.a = ReadCycle(memory, hl);
             SetHL(static_cast<Word>(hl + 1));
-            cycles = 8;
             break;
         }
         case 0x2F: // CPL
             registers.a = static_cast<Byte>(~registers.a);
             SetFlags(FlagZ(), true, true, FlagC());
-            cycles = 4;
             break;
         case 0x32: // LD (HL-),A
         {
             const Word hl = HL();
-            memory.Write(hl, registers.a);
+            WriteCycle(memory, hl, registers.a);
             SetHL(static_cast<Word>(hl - 1));
-            cycles = 8;
             break;
         }
         case 0x37: // SCF
             SetFlags(FlagZ(), false, false, true);
-            cycles = 4;
             break;
         case 0x3A: // LD A,(HL-)
         {
             const Word hl = HL();
-            registers.a = memory.Read(hl);
+            registers.a = ReadCycle(memory, hl);
             SetHL(static_cast<Word>(hl - 1));
-            cycles = 8;
             break;
         }
         case 0x3F: // CCF
             SetFlags(FlagZ(), false, false, !FlagC());
-            cycles = 4;
             break;
 
         case 0xC0: // RET NZ
@@ -725,35 +770,28 @@ unsigned CPU::Step(Memory &memory) noexcept
         {
             const Condition condition =
                 static_cast<Condition>((opcode >> kOpcodeRegShift) & kPairMask);
+            TickM(memory);
             if (CheckCondition(condition))
             {
                 registers.pc = Pop16(memory);
-                cycles = 20;
-            }
-            else
-            {
-                cycles = 8;
+                TickM(memory);
             }
             break;
         }
         case 0xC1: // POP BC
             SetR16(Reg16::BC, Pop16(memory));
-            cycles = 12;
             break;
         case 0xD1: // POP DE
             SetR16(Reg16::DE, Pop16(memory));
-            cycles = 12;
             break;
         case 0xE1: // POP HL
             SetR16(Reg16::HL, Pop16(memory));
-            cycles = 12;
             break;
         case 0xF1: // POP AF
         {
             const Word value = Pop16(memory);
             registers.a = static_cast<Byte>(value >> 8);
             registers.f = static_cast<Byte>(value & FlagStorageMask);
-            cycles = 12;
             break;
         }
         case 0xC2: // JP NZ,a16
@@ -766,19 +804,16 @@ unsigned CPU::Step(Memory &memory) noexcept
                 static_cast<Condition>((opcode >> kOpcodeRegShift) & kPairMask);
             if (CheckCondition(condition))
             {
+                TickM(memory);
                 registers.pc = address;
-                cycles = 16;
-            }
-            else
-            {
-                cycles = 12;
             }
             break;
         }
         case 0xC3: // JP a16
         {
-            registers.pc = Fetch16(memory);
-            cycles = 16;
+            const Word address = Fetch16(memory);
+            TickM(memory);
+            registers.pc = address;
             break;
         }
         case 0xC4: // CALL NZ,a16
@@ -791,32 +826,28 @@ unsigned CPU::Step(Memory &memory) noexcept
                 static_cast<Condition>((opcode >> kOpcodeRegShift) & kPairMask);
             if (CheckCondition(condition))
             {
+                TickM(memory);
                 Push16(memory, registers.pc);
                 registers.pc = address;
-                cycles = 24;
-            }
-            else
-            {
-                cycles = 12;
             }
             break;
         }
         case 0xC5: // PUSH BC
+            TickM(memory);
             Push16(memory, GetR16(Reg16::BC));
-            cycles = 16;
             break;
         case 0xD5: // PUSH DE
+            TickM(memory);
             Push16(memory, GetR16(Reg16::DE));
-            cycles = 16;
             break;
         case 0xE5: // PUSH HL
+            TickM(memory);
             Push16(memory, GetR16(Reg16::HL));
-            cycles = 16;
             break;
         case 0xF5: // PUSH AF
+            TickM(memory);
             Push16(memory, static_cast<Word>((static_cast<Word>(registers.a) << 8) |
                                              (registers.f & FlagStorageMask)));
-            cycles = 16;
             break;
         case 0xC6: // ADD A,n
         case 0xCE: // ADC A,n
@@ -831,7 +862,6 @@ unsigned CPU::Step(Memory &memory) noexcept
             const AluOperation operation =
                 static_cast<AluOperation>((opcode >> kOpcodeRegShift) & kRegisterMask);
             AluOp(operation, value);
-            cycles = 8;
             break;
         }
         case 0xC7: // RST 00h
@@ -842,109 +872,106 @@ unsigned CPU::Step(Memory &memory) noexcept
         case 0xEF: // RST 28h
         case 0xF7: // RST 30h
         case 0xFF: // RST 38h
+            TickM(memory);
             Push16(memory, registers.pc);
             registers.pc = static_cast<Word>(opcode & 0x38u);
-            cycles = 16;
             break;
         case 0xC9: // RET
-            registers.pc = Pop16(memory);
-            cycles = 16;
+        {
+            const Word target = Pop16(memory);
+            TickM(memory);
+            registers.pc = target;
             break;
+        }
         case 0xCD: // CALL a16
         {
             const Word address = Fetch16(memory);
+            TickM(memory);
             Push16(memory, registers.pc);
             registers.pc = address;
-            cycles = 24;
             break;
         }
         case 0xD9: // RETI
-            registers.pc = Pop16(memory);
+        {
+            const Word target = Pop16(memory);
+            TickM(memory);
+            registers.pc = target;
             ime = true;
             ei_pending_ = false;
-            cycles = 16;
             break;
+        }
         case 0xE0: // LDH (a8),A
         {
             const Word address = static_cast<Word>(HighRamBase | Fetch8(memory));
-            memory.Write(address, registers.a);
-            cycles = 12;
+            WriteCycle(memory, address, registers.a);
             break;
         }
         case 0xF0: // LDH A,(a8)
         {
             const Word address = static_cast<Word>(HighRamBase | Fetch8(memory));
-            registers.a = memory.Read(address);
-            cycles = 12;
+            registers.a = ReadCycle(memory, address);
             break;
         }
         case 0xE2: // LD (C),A
-            memory.Write(static_cast<Word>(HighRamBase | registers.c), registers.a);
-            cycles = 8;
+            WriteCycle(memory, static_cast<Word>(HighRamBase | registers.c), registers.a);
             break;
         case 0xF2: // LD A,(C)
-            registers.a = memory.Read(static_cast<Word>(HighRamBase | registers.c));
-            cycles = 8;
+            registers.a = ReadCycle(memory, static_cast<Word>(HighRamBase | registers.c));
             break;
         case 0xE8: // ADD SP,e8
         {
             const SByte offset = static_cast<SByte>(Fetch8(memory));
+            TickM(memory);
+            TickM(memory);
             const Byte low = static_cast<Byte>(offset);
             const Word sp = registers.sp;
             const bool half_carry = ((sp & kLowNibbleMask) + (low & kLowNibbleMask)) > kLowNibbleMask;
             const bool carry = ((sp & kByteMask) + low) > kByteMask;
             registers.sp = static_cast<Word>(static_cast<int>(sp) + offset);
             SetFlags(false, false, half_carry, carry);
-            cycles = 16;
             break;
         }
         case 0xF8: // LD HL,SP+e8
         {
             const SByte offset = static_cast<SByte>(Fetch8(memory));
+            TickM(memory);
             const Byte low = static_cast<Byte>(offset);
             const Word sp = registers.sp;
             const bool half_carry = ((sp & kLowNibbleMask) + (low & kLowNibbleMask)) > kLowNibbleMask;
             const bool carry = ((sp & kByteMask) + low) > kByteMask;
             SetHL(static_cast<Word>(static_cast<int>(sp) + offset));
             SetFlags(false, false, half_carry, carry);
-            cycles = 12;
             break;
         }
         case 0xE9: // JP HL
             registers.pc = HL();
-            cycles = 4;
             break;
         case 0xEA: // LD (a16),A
         {
             const Word address = Fetch16(memory);
-            memory.Write(address, registers.a);
-            cycles = 16;
+            WriteCycle(memory, address, registers.a);
             break;
         }
         case 0xFA: // LD A,(a16)
         {
             const Word address = Fetch16(memory);
-            registers.a = memory.Read(address);
-            cycles = 16;
+            registers.a = ReadCycle(memory, address);
             break;
         }
         case 0xF9: // LD SP,HL
+            TickM(memory);
             registers.sp = HL();
-            cycles = 8;
             break;
         case 0xF3: // DI
             ime = false;
             ei_pending_ = false;
             cancelled_ei = true;
-            cycles = 4;
             break;
         case 0xFB: // EI
             ei_pending_ = true;
             was_ei = true;
-            cycles = 4;
             break;
         default: // Undefined opcodes behave as NOP
-            cycles = 4;
             break;
         }
     }
@@ -958,7 +985,7 @@ unsigned CPU::Step(Memory &memory) noexcept
         }
     }
 
-    return cycles;
+    return step_cycles_;
 }
 
 CpuState CPU::CaptureState() const noexcept
