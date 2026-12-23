@@ -5,6 +5,7 @@
 
 #include <array>
 #include <cstdlib>
+#include <format>
 #include <print>
 #include <stdexcept>
 #include <string>
@@ -110,6 +111,45 @@ void TestTetrisBootsAndPlays()
     Check(gameplay != level_select, "Start on level select should begin gameplay");
     Check(gameplay_stats.distinct >= 3, "Tetris gameplay should use multiple shades");
     Check(gameplay_stats.non_white > 2000, "Tetris gameplay should render the board");
+
+    // The next-piece preview is drawn with sprites in OAM slots 8..11.
+    unsigned next_piece_pixels = 0;
+    for (unsigned y = 112; y < 128; ++y)
+    {
+        for (unsigned x = 120; x < 144; ++x)
+        {
+            if (gameplay[y * PPU::ScreenWidth + x] != 0)
+            {
+                ++next_piece_pixels;
+            }
+        }
+    }
+    Check(next_piece_pixels > 0, "Tetris next-piece preview sprites should be rendered");
+}
+
+void TestOamAddressing()
+{
+    System system(LoadRom("roms/Tetris.gb"));
+    Bus &bus = system.GetBus();
+
+    constexpr std::size_t kOamSize = 0xA0;
+    std::array<Byte, kOamSize> expected{};
+    for (std::size_t i = 0; i < kOamSize; ++i)
+    {
+        const Byte value = static_cast<Byte>((i * 37u + 11u) & 0xFFu);
+        expected[i] = value;
+        bus.Write(static_cast<Word>(0xFE00u + i), value);
+    }
+    for (std::size_t i = 0; i < kOamSize; ++i)
+    {
+        const Byte via_full_address = bus.ReadOam(static_cast<Word>(0xFE00u + i));
+        const Byte via_offset = bus.ReadOam(static_cast<Word>(i));
+        Check(via_full_address == expected[i],
+              std::format("OAM read at 0x{:04X} should return byte {}", 0xFE00u + i, i));
+        Check(via_offset == expected[i],
+              std::format("OAM offset read at {} should return the same byte", i));
+    }
+    Check(bus.ReadOam(0xFEA0) == 0xFF, "OAM read past 0xFE9F should return 0xFF");
 }
 
 void TestPokemonBlueBoots()
@@ -133,6 +173,7 @@ int main()
 {
     TestTetrisBootsAndPlays();
     TestPokemonBlueBoots();
+    TestOamAddressing();
 
     if (g_failures != 0)
     {
