@@ -245,6 +245,19 @@ python3 utils/run_test_roms.py --suite blargg-cpu
 Use `--lameboy PATH`, `--cache-dir DIR` and `--filter SUBSTRING` to override the
 emulator path, ROM cache directory, or subset of ROMs.
 
+The Mooneye acceptance and emulator-only suites can be downloaded and run the
+same way:
+
+```sh
+python3 utils/run_mooneye.py --lameboy build/lameboy --suite all
+```
+
+The runner selects tests applicable to a generic DMG and reads
+`utils/mooneye_known_failures.txt` for the remaining known timing and hardware
+gaps, so CI fails on new regressions without hiding fixed tests. Use `--strict`
+to see every failure, `--suite acceptance` to narrow the run, or `--filter` to
+target one area.
+
 Sanitizer builds use the normal CMake flags, for example:
 
 ```sh
