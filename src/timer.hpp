@@ -30,9 +30,19 @@ public:
 private:
     [[nodiscard]] bool SelectedLine() const noexcept;
     void IncrementCounter() noexcept;
+    void AdvanceReload() noexcept;
 
     Word divider_ = 0;
     Byte tima_ = 0;
     Byte tma_ = 0;
     Byte tac_ = 0;
+
+    // TIMA overflow: TIMA reads 0 for 4 T-cycles, then reloads from TMA and
+    // raises the timer interrupt on the reload cycle. A TIMA write during the
+    // delay cancels the pending reload; a TIMA write on the reload cycle
+    // itself is ignored, while a TMA write on that cycle is also copied into
+    // TIMA.
+    bool reload_pending_ = false;
+    Byte reload_delay_ = 0;
+    bool reload_cycle_ = false;
 };

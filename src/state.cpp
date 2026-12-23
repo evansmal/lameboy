@@ -506,6 +506,9 @@ std::vector<Byte> SerializeState(const SystemState &state)
         payload.WriteU8(timer.tima);
         payload.WriteU8(timer.tma);
         payload.WriteU8(timer.tac);
+        payload.WriteBool(timer.reload_pending);
+        payload.WriteU8(timer.reload_delay);
+        payload.WriteBool(timer.reload_cycle);
         AppendSection(out, "TIME", kSectionVersion, payload.TakeData());
     }
 
@@ -792,6 +795,15 @@ DeserializeState(std::span<const Byte> data)
             state.bus.timer.tima = section.ReadU8();
             state.bus.timer.tma = section.ReadU8();
             state.bus.timer.tac = section.ReadU8();
+            state.bus.timer.reload_pending = section.ReadBool();
+            state.bus.timer.reload_delay = section.ReadU8();
+            state.bus.timer.reload_cycle = section.ReadBool();
+            if (section.Ok() &&
+                (state.bus.timer.reload_delay > 4 ||
+                 (!state.bus.timer.reload_pending && state.bus.timer.reload_delay != 0)))
+            {
+                section.Fail("invalid timer reload state");
+            }
         }
         else if (tag == "JOY ")
         {

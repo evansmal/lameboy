@@ -140,21 +140,38 @@ void TestTimerOverflow()
     timer.Write(0xFF06, 0xFE);
     timer.Write(0xFF05, 0xFF);
 
-    // One increment overflows 0xFF -> 0x00 -> reload 0xFE.
+    // Overflow at divider edge 16: TIMA reads 00 for 4 T-cycles and the
+    // reload (with interrupt) happens on the fourth cycle after overflow.
     timer.Tick(16);
+    ASSERT(timer.Counter() == 0x00);
+    ASSERT(timer.Modulo() == 0xFE);
+    ASSERT(interrupts == 0);
+    timer.Tick(3);
+    ASSERT(timer.Counter() == 0x00);
+    ASSERT(interrupts == 0);
+    timer.Tick(1);
     ASSERT(timer.Counter() == 0xFE);
     ASSERT(timer.Modulo() == 0xFE);
     ASSERT(interrupts == 1);
 
     // Next increment goes FE -> FF, no interrupt.
-    timer.Tick(16);
+    timer.Tick(12);
     ASSERT(timer.Counter() == 0xFF);
     ASSERT(interrupts == 1);
 
-    // Next overflows again.
-    timer.Tick(16);
+    // Next overflow reloads again after the 4-cycle delay.
+    timer.Tick(15);
+    ASSERT(timer.Counter() == 0xFF);
+    ASSERT(interrupts == 1);
+    timer.Tick(1);
+    ASSERT(timer.Counter() == 0x00);
+    ASSERT(interrupts == 1);
+    timer.Tick(4);
     ASSERT(timer.Counter() == 0xFE);
     ASSERT(interrupts == 2);
+
+    // Advance past the reload cycle so the next TIMA write is not ignored.
+    timer.Tick(1);
 
     // Writing TIMA directly takes effect and cancels no-op overflow state.
     timer.Write(0xFF05, 0x00);
@@ -180,6 +197,108 @@ void TestTimerOverflow()
     timer.Write(0xFF05, 0x12);
     timer.Write(0x1234, 0x34);
     ASSERT(timer.Counter() == 0x12);
+}
+
+void TestTimerReloadWrites()
+{
+    // A TIMA write immediately after overflow cancels the pending reload and
+    // interrupt, and the written value is kept.
+    {
+        Timer timer;
+        unsigned interrupts = 0;
+        timer.on_interrupt = [&interrupts]() { ++interrupts; };
+        timer.Write(0xFF07, 0x05);
+        timer.Write(0xFF06, 0xFE);
+        timer.Write(0xFF05, 0xFF);
+
+        timer.Tick(16); // Overflow edge: TIMA = 0, reload pending.
+        ASSERT(timer.Counter() == 0x00);
+        timer.Write(0xFF05, 0x42);
+        ASSERT(timer.Counter() == 0x42);
+        timer.Tick(4);
+        ASSERT(timer.Counter() == 0x42);
+        ASSERT(interrupts == 0);
+    }
+
+    // A TIMA write during the reload delay also cancels the reload.
+    {
+        Timer timer;
+        unsigned interrupts = 0;
+        timer.on_interrupt = [&interrupts]() { ++interrupts; };
+        timer.Write(0xFF07, 0x05);
+        timer.Write(0xFF06, 0xFE);
+        timer.Write(0xFF05, 0xFF);
+
+        timer.Tick(18);
+        ASSERT(timer.Counter() == 0x00);
+        timer.Write(0xFF05, 0x55);
+        timer.Tick(2);
+        ASSERT(timer.Counter() == 0x55);
+        ASSERT(interrupts == 0);
+    }
+
+    // A TIMA write on the reload cycle itself is ignored and TMA is loaded.
+    {
+        Timer timer;
+        unsigned interrupts = 0;
+        timer.on_interrupt = [&interrupts]() { ++interrupts; };
+        timer.Write(0xFF07, 0x05);
+        timer.Write(0xFF06, 0xFE);
+        timer.Write(0xFF05, 0xFF);
+
+        timer.Tick(16);
+        timer.Tick(4);
+        ASSERT(timer.Counter() == 0xFE);
+        ASSERT(interrupts == 1);
+        timer.Write(0xFF05, 0x12);
+        ASSERT(timer.Counter() == 0xFE);
+
+        // On the following cycle a TIMA write works normally again.
+        timer.Tick(1);
+        timer.Write(0xFF05, 0x12);
+        ASSERT(timer.Counter() == 0x12);
+        ASSERT(interrupts == 1);
+    }
+
+    // A TMA write during the reload delay is picked up when the reload fires.
+    {
+        Timer timer;
+        unsigned interrupts = 0;
+        timer.on_interrupt = [&interrupts]() { ++interrupts; };
+        timer.Write(0xFF07, 0x05);
+        timer.Write(0xFF06, 0xFE);
+        timer.Write(0xFF05, 0xFF);
+
+        timer.Tick(16);
+        timer.Write(0xFF06, 0xAB);
+        timer.Tick(4);
+        ASSERT(timer.Counter() == 0xAB);
+        ASSERT(interrupts == 1);
+    }
+
+    // A TMA write on the reload cycle is copied into TIMA as well.
+    {
+        Timer timer;
+        unsigned interrupts = 0;
+        timer.on_interrupt = [&interrupts]() { ++interrupts; };
+        timer.Write(0xFF07, 0x05);
+        timer.Write(0xFF06, 0xFE);
+        timer.Write(0xFF05, 0xFF);
+
+        timer.Tick(16);
+        timer.Tick(4);
+        ASSERT(timer.Counter() == 0xFE);
+        ASSERT(interrupts == 1);
+        timer.Write(0xFF06, 0x77);
+        ASSERT(timer.Modulo() == 0x77);
+        ASSERT(timer.Counter() == 0x77);
+
+        // After the reload cycle a TMA write no longer changes TIMA.
+        timer.Tick(1);
+        timer.Write(0xFF06, 0x33);
+        ASSERT(timer.Modulo() == 0x33);
+        ASSERT(timer.Counter() == 0x77);
+    }
 }
 
 void TestTimerWriteDivFallingEdge()
@@ -239,7 +358,9 @@ void TestTimerNoCallback()
     timer.Write(0xFF07, 0x05);
     timer.Write(0xFF06, 0xAA);
     timer.Write(0xFF05, 0xFF);
-    timer.Tick(16); // Must not crash with empty std::function.
+    timer.Tick(16); // Overflow; must not crash with empty std::function.
+    ASSERT(timer.Counter() == 0x00);
+    timer.Tick(4); // Reload cycle; must not crash with empty std::function.
     ASSERT(timer.Counter() == 0xAA);
 }
 
@@ -414,6 +535,7 @@ int main()
     TestTimerDisabled();
     TestTimerTacMask();
     TestTimerOverflow();
+    TestTimerReloadWrites();
     TestTimerWriteDivFallingEdge();
     TestTimerWriteTacFallingEdge();
     TestTimerNoCallback();

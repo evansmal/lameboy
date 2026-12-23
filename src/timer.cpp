@@ -12,6 +12,7 @@ constexpr Word kDividerRegister = 0xFF04;
 constexpr Word kCounterRegister = 0xFF05;
 constexpr Word kModuloRegister = 0xFF06;
 constexpr Word kControlRegister = 0xFF07;
+constexpr Byte kReloadDelayCycles = 4;
 
 } // namespace
 
@@ -26,12 +27,20 @@ void Timer::Reset() noexcept
     tima_ = 0;
     tma_ = 0;
     tac_ = 0;
+    reload_pending_ = false;
+    reload_delay_ = 0;
+    reload_cycle_ = false;
 }
 
 void Timer::Tick(unsigned cycles) noexcept
 {
     for (unsigned cycle = 0; cycle < cycles; ++cycle)
     {
+        // The reload-cycle behavior applies only to writes made on the same
+        // T-cycle that the delayed reload occurred.
+        reload_cycle_ = false;
+        AdvanceReload();
+
         const bool before = SelectedLine();
         divider_ = static_cast<Word>(divider_ + 1);
         const bool after = SelectedLine();
@@ -40,6 +49,29 @@ void Timer::Tick(unsigned cycles) noexcept
         {
             IncrementCounter();
         }
+    }
+}
+
+void Timer::AdvanceReload() noexcept
+{
+    if (!reload_pending_)
+    {
+        return;
+    }
+
+    if (reload_delay_ > 1)
+    {
+        --reload_delay_;
+        return;
+    }
+
+    reload_pending_ = false;
+    reload_delay_ = 0;
+    reload_cycle_ = true;
+    tima_ = tma_;
+    if (on_interrupt)
+    {
+        on_interrupt();
     }
 }
 
@@ -76,10 +108,21 @@ void Timer::Write(Word address, Byte value) noexcept
         break;
     }
     case kCounterRegister:
-        tima_ = value;
+        // A write during the pending reload delay cancels the reload and the
+        // interrupt. On the reload cycle itself the load wins.
+        if (!reload_cycle_)
+        {
+            tima_ = value;
+            reload_pending_ = false;
+            reload_delay_ = 0;
+        }
         break;
     case kModuloRegister:
         tma_ = value;
+        if (reload_cycle_)
+        {
+            tima_ = value;
+        }
         break;
     case kControlRegister:
     {
@@ -113,11 +156,9 @@ void Timer::IncrementCounter() noexcept
     tima_ = static_cast<Byte>(tima_ + 1);
     if (tima_ == 0)
     {
-        tima_ = tma_;
-        if (on_interrupt)
-        {
-            on_interrupt();
-        }
+        reload_pending_ = true;
+        reload_delay_ = kReloadDelayCycles;
+        reload_cycle_ = false;
     }
 }
 
@@ -128,6 +169,9 @@ TimerState Timer::CaptureState() const noexcept
     state.tima = tima_;
     state.tma = tma_;
     state.tac = tac_;
+    state.reload_pending = reload_pending_;
+    state.reload_delay = reload_delay_;
+    state.reload_cycle = reload_cycle_;
     return state;
 }
 
@@ -137,4 +181,7 @@ void Timer::RestoreState(const TimerState &state) noexcept
     tima_ = state.tima;
     tma_ = state.tma;
     tac_ = state.tac;
+    reload_pending_ = state.reload_pending;
+    reload_delay_ = state.reload_delay;
+    reload_cycle_ = state.reload_cycle;
 }
