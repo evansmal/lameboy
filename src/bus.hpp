@@ -4,6 +4,7 @@
 #include <optional>
 #include <string>
 
+#include "apu.hpp"
 #include "bootrom.hpp"
 #include "cartridge.hpp"
 #include "joypad.hpp"
@@ -45,6 +46,8 @@ public:
     {
         return boot_rom_ ? &*boot_rom_ : nullptr;
     }
+    [[nodiscard]] APU &GetAPU() noexcept { return apu_; }
+    [[nodiscard]] const APU &GetAPU() const noexcept { return apu_; }
 
     // Output captured from serial transfers (Blargg test ROMs etc.).
     [[nodiscard]] const std::string &SerialOutput() const noexcept { return serial_output_; }
@@ -60,6 +63,7 @@ private:
     PPU ppu_;
     Timer timer_;
     Joypad joypad_;
+    APU apu_;
 
     std::array<Byte, 0x2000> vram_{};
     std::array<Byte, 0x2000> wram_{};
