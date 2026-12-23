@@ -32,7 +32,6 @@ void System::Reset() noexcept
 unsigned System::Step() noexcept
 {
     const unsigned cycles = cpu_.Step(bus_);
-    bus_.Tick(cycles);
     ++instruction_count_;
     return cycles;
 }

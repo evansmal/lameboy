@@ -124,6 +124,7 @@ private:
 
     bool ei_pending_ = false;
     bool halt_bug_ = false;
+    unsigned step_cycles_ = 0;
 
     [[nodiscard]] constexpr bool FlagZ() const noexcept { return (registers.f & FlagZeroMask) != 0; }
     [[nodiscard]] constexpr bool FlagN() const noexcept { return (registers.f & FlagSubtractMask) != 0; }
@@ -139,6 +140,9 @@ private:
 
     [[nodiscard]] Byte PendingInterrupts(Memory &memory) const noexcept;
 
+    void TickM(Memory &memory) noexcept;
+    [[nodiscard]] Byte ReadCycle(Memory &memory, Word address) noexcept;
+    void WriteCycle(Memory &memory, Word address, Byte value) noexcept;
     [[nodiscard]] Byte Fetch8(Memory &memory) noexcept;
     [[nodiscard]] Word Fetch16(Memory &memory) noexcept;
     void Push16(Memory &memory, Word value) noexcept;
@@ -155,5 +159,6 @@ private:
     void DecR8(Memory &memory, Reg8 index) noexcept;
     void RotateA(unsigned opcode) noexcept;
     void ExecuteDaa() noexcept;
-    [[nodiscard]] unsigned ExecuteCb(Memory &memory) noexcept;
+    void ExecuteCb(Memory &memory) noexcept;
+    void ServiceInterrupt(Memory &memory) noexcept;
 };

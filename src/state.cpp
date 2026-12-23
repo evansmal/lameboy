@@ -447,6 +447,8 @@ std::vector<Byte> SerializeState(const SystemState &state)
         payload.WriteU8(bus.interrupt_flags);
         payload.WriteU8(bus.serial_data);
         payload.WriteU8(bus.serial_control);
+        payload.WriteU8(bus.serial_bits_remaining);
+        payload.WriteU32(bus.serial_clock_countdown);
         payload.WriteU8(bus.dma_register);
         payload.WriteBool(bus.dma_active);
         payload.WriteU8(bus.dma_startup_mcycles);
@@ -689,6 +691,8 @@ DeserializeState(std::span<const Byte> data)
             bus.interrupt_flags = section.ReadU8();
             bus.serial_data = section.ReadU8();
             bus.serial_control = section.ReadU8();
+            bus.serial_bits_remaining = section.ReadU8();
+            bus.serial_clock_countdown = section.ReadU32();
             bus.dma_register = section.ReadU8();
             bus.dma_active = section.ReadBool();
             bus.dma_startup_mcycles = section.ReadU8();
@@ -709,6 +713,14 @@ DeserializeState(std::span<const Byte> data)
                 else if (bus.dma_accumulator >= 4)
                 {
                     section.Fail("invalid OAM DMA accumulator");
+                }
+                else if (bus.serial_bits_remaining > 8)
+                {
+                    section.Fail("invalid serial bit counter");
+                }
+                else if (bus.serial_clock_countdown >= 512)
+                {
+                    section.Fail("invalid serial clock phase");
                 }
             }
         }

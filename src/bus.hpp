@@ -32,7 +32,8 @@ public:
     Byte ReadOam(Word address) noexcept override;
     void RequestInterrupt(Interrupt interrupt) noexcept override;
 
-    void Tick(unsigned cycles) noexcept;
+    void Tick(unsigned cycles) noexcept override;
+    void TickCpuCycle(unsigned cycles) noexcept override;
 
     [[nodiscard]] const Cartridge &GetCartridge() const noexcept { return cartridge_; }
     [[nodiscard]] Cartridge &GetCartridge() noexcept { return cartridge_; }
@@ -66,6 +67,7 @@ private:
     void StartDma(Byte value) noexcept;
     void AdvanceDma(unsigned cycles) noexcept;
     void StepDmaMcycle() noexcept;
+    void AdvanceSerial(unsigned cycles) noexcept;
     [[nodiscard]] bool CpuOamBlocked() const noexcept;
 
     Cartridge cartridge_;
@@ -86,11 +88,16 @@ private:
     Byte interrupt_flags_ = 0;
     Byte serial_data_ = 0;
     Byte serial_control_ = 0;
+    Byte serial_bits_remaining_ = 0;
+    unsigned serial_clock_countdown_ = 0;
     Byte dma_register_ = 0;
 
     // OAM DMA state: one M-cycle startup delay followed by 160 M-cycle byte
     // transfers. `dma_accumulator_` counts T-cycles toward the next M-cycle.
     bool dma_active_ = false;
+    bool dma_started_this_cycle_ = false;
+    bool dma_restarted_ = false;
+    bool dma_startup_accessible_ = false;
     Byte dma_startup_mcycles_ = 0;
     Word dma_index_ = 0;
     Byte dma_accumulator_ = 0;

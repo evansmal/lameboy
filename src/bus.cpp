@@ -35,6 +35,12 @@ constexpr Word kPpuRegisterEnd = 0xFF4B;
 constexpr Word kDmaRegister = 0xFF46;
 constexpr Word kBootRomDisableRegister = 0xFF50;
 
+// At cartridge entry after the DMG boot ROM the internal serial clock edges
+// occur on a 512 T-cycle grid whose next edge is 52 T-cycles away
+// (Mooneye serial/boot_sclk_align-dmgABCmgb: the eighth edge lands at 4148).
+constexpr unsigned kSerialClockPeriod = 512;
+constexpr unsigned kSerialPostBootPhase = 52;
+
 } // namespace
 
 Bus::Bus(Cartridge cartridge, std::optional<BootRom> boot_rom)
@@ -63,8 +69,13 @@ void Bus::Reset() noexcept
     interrupt_flags_ = 0;
     serial_data_ = 0;
     serial_control_ = 0;
+    serial_bits_remaining_ = 0;
+    serial_clock_countdown_ = kSerialPostBootPhase;
     dma_register_ = 0;
     dma_active_ = false;
+    dma_started_this_cycle_ = false;
+    dma_restarted_ = false;
+    dma_startup_accessible_ = false;
     dma_startup_mcycles_ = 0;
     dma_index_ = 0;
     dma_accumulator_ = 0;
@@ -215,11 +226,58 @@ void Bus::Tick(unsigned cycles) noexcept
     ppu_.Tick(cycles);
     apu_.Tick(cycles);
     AdvanceDma(cycles);
+    dma_started_this_cycle_ = false;
+    dma_restarted_ = false;
+    dma_startup_accessible_ = false;
+    AdvanceSerial(cycles);
+}
+
+void Bus::TickCpuCycle(unsigned cycles) noexcept
+{
+    dma_startup_accessible_ = false;
+    timer_.Tick(cycles);
+    ppu_.Tick(cycles);
+    apu_.Tick(cycles);
+    if (dma_started_this_cycle_)
+    {
+        dma_started_this_cycle_ = false;
+        dma_startup_accessible_ = !dma_restarted_;
+        dma_restarted_ = false;
+    }
+    else
+    {
+        AdvanceDma(cycles);
+    }
+    AdvanceSerial(cycles);
+}
+
+void Bus::AdvanceSerial(unsigned cycles) noexcept
+{
+    while (cycles > 0)
+    {
+        const unsigned step = std::min(cycles, serial_clock_countdown_);
+        cycles -= step;
+        serial_clock_countdown_ -= step;
+        if (serial_clock_countdown_ != 0)
+        {
+            continue;
+        }
+        serial_clock_countdown_ = kSerialClockPeriod;
+        if (serial_bits_remaining_ == 0)
+        {
+            continue;
+        }
+        --serial_bits_remaining_;
+        if (serial_bits_remaining_ == 0)
+        {
+            RequestInterrupt(Interrupt::Serial);
+        }
+    }
 }
 
 bool Bus::CpuOamBlocked() const noexcept
 {
-    return dma_active_ || ppu_.BlocksCpuOamAccess();
+    return (dma_active_ && !dma_startup_accessible_) || ppu_.BlocksCpuOamAccess();
 }
 
 Byte Bus::ReadIo(Word address) noexcept
@@ -279,7 +337,9 @@ void Bus::WriteIo(Word address, Byte value) noexcept
             serial_output_.push_back(static_cast<char>(serial_data_));
             serial_data_ = 0xFF;
             serial_control_ = static_cast<Byte>(value & 0x01);
-            RequestInterrupt(Interrupt::Serial);
+            // Internal-clock transfers complete on the eighth free-running
+            // serial clock edge rather than immediately.
+            serial_bits_remaining_ = 8;
         }
         return;
     case kDividerRegister:
@@ -320,8 +380,11 @@ void Bus::StartDma(Byte value) noexcept
     // Hardware models DMA as a 1 M-cycle startup delay followed by 160
     // M-cycles that copy one byte per cycle from (value << 8) + i into OAM.
     // Writing FF46 while a transfer is active restarts it from byte 0.
+    dma_restarted_ = dma_active_;
     dma_register_ = value;
     dma_active_ = true;
+    dma_started_this_cycle_ = true;
+    dma_startup_accessible_ = false;
     dma_startup_mcycles_ = 1;
     dma_index_ = 0;
     dma_accumulator_ = 0;
@@ -387,6 +450,8 @@ BusState Bus::CaptureState() const
     state.interrupt_flags = interrupt_flags_;
     state.serial_data = serial_data_;
     state.serial_control = serial_control_;
+    state.serial_bits_remaining = serial_bits_remaining_;
+    state.serial_clock_countdown = serial_clock_countdown_;
     state.dma_register = dma_register_;
     state.dma_active = dma_active_;
     state.dma_startup_mcycles = dma_startup_mcycles_;
@@ -413,8 +478,13 @@ void Bus::RestoreState(const BusState &state) noexcept
     interrupt_flags_ = state.interrupt_flags;
     serial_data_ = state.serial_data;
     serial_control_ = state.serial_control;
+    serial_bits_remaining_ = state.serial_bits_remaining;
+    serial_clock_countdown_ = state.serial_clock_countdown;
     dma_register_ = state.dma_register;
     dma_active_ = state.dma_active;
+    dma_started_this_cycle_ = false;
+    dma_restarted_ = false;
+    dma_startup_accessible_ = false;
     dma_startup_mcycles_ = state.dma_startup_mcycles;
     dma_index_ = state.dma_index;
     dma_accumulator_ = state.dma_accumulator;
