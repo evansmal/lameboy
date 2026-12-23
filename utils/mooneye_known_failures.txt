@@ -33,9 +33,6 @@ acceptance/ret_timing.gb
 acceptance/reti_timing.gb
 acceptance/rst_timing.gb
 acceptance/serial/boot_sclk_align-dmgABCmgb.gb
-acceptance/timer/tima_reload.gb
-acceptance/timer/tima_write_reloading.gb
-acceptance/timer/tma_write_reloading.gb
 emulator-only/mbc1/bits_ramg.gb
 emulator-only/mbc1/multicart_rom_8Mb.gb
 emulator-only/mbc1/rom_1Mb.gb
