@@ -1,10 +1,4 @@
 # Known failing Mooneye ROMs for the generic DMG target.
 # Format: one ROM path relative to the Mooneye suite root per line.
 # Remove entries as the tests start passing; run_mooneye.py flags unexpected passes.
-
-acceptance/ppu/hblank_ly_scx_timing-GS.gb
-acceptance/ppu/intr_2_mode0_timing_sprites.gb
-acceptance/ppu/lcdon_timing-GS.gb
-acceptance/ppu/lcdon_write_timing-GS.gb
-acceptance/ppu/stat_lyc_onoff.gb
-acceptance/ppu/vblank_stat_intr-GS.gb
+# Currently empty: all 94 DMG-applicable Mooneye tests pass.
