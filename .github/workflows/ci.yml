@@ -9,6 +9,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   linux-gcc15:
     name: Linux (GCC 15)
@@ -31,7 +35,10 @@ jobs:
   macos-appleclang:
     name: macOS (Apple Clang)
     runs-on: macos-latest
-    timeout-minutes: 20
+    # GitHub-hosted macOS runners frequently queue for 15 to 30 minutes, and
+    # timeout-minutes counts queue time. Keep this above the queue delay so a
+    # busy runner does not cancel an otherwise healthy job.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - name: Configure

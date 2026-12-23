@@ -10,6 +10,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   sanitizers:
     name: ASan + UBSan
@@ -54,3 +58,26 @@ jobs:
             --lameboy build/lameboy \
             --cache-dir build/test-roms \
             --suite blargg-cpu
+
+  mooneye:
+    name: Mooneye
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    container: gcc:15
+    steps:
+      - name: Install build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates cmake git python3
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build -j"$(nproc)"
+      - name: Run Mooneye test ROMs
+        run: |
+          python3 utils/run_mooneye.py \
+            --lameboy build/lameboy \
+            --cache-dir build/mooneye \
+            --suite all
