@@ -734,3 +734,132 @@ void APU::EmitSample() noexcept
     }
     samples_.push_back(powered_ ? Mix() : StereoSample{});
 }
+
+ApuState APU::CaptureState() const noexcept
+{
+    ApuState state;
+    state.sample_accumulator = sample_accumulator_;
+    state.frame_timer = frame_timer_;
+    state.frame_step = frame_step_;
+    state.powered = powered_;
+    state.recording = recording_;
+    state.nr50 = nr50_;
+    state.nr51 = nr51_;
+    state.wave_ram = wave_ram_;
+
+    const auto capturePulse = [](const PulseChannel &pulse) noexcept {
+        ApuPulseState out;
+        out.sweep = pulse.sweep;
+        out.duty_length = pulse.duty_length;
+        out.envelope = pulse.envelope;
+        out.frequency_low = pulse.frequency_low;
+        out.control = pulse.control;
+        out.length_counter = pulse.length_counter;
+        out.frequency = pulse.frequency;
+        out.timer = pulse.timer;
+        out.duty_position = pulse.duty_position;
+        out.volume = pulse.volume;
+        out.envelope_timer = pulse.envelope_timer;
+        out.sweep_timer = pulse.sweep_timer;
+        out.sweep_shadow = pulse.sweep_shadow;
+        out.length_enable = pulse.length_enable;
+        out.enabled = pulse.enabled;
+        out.dac_enabled = pulse.dac_enabled;
+        out.sweep_enabled = pulse.sweep_enabled;
+        return out;
+    };
+
+    state.pulse1 = capturePulse(pulse1_);
+    state.pulse2 = capturePulse(pulse2_);
+
+    state.wave.dac = wave_.dac;
+    state.wave.length_load = wave_.length_load;
+    state.wave.volume = wave_.volume;
+    state.wave.frequency_low = wave_.frequency_low;
+    state.wave.control = wave_.control;
+    state.wave.length_counter = wave_.length_counter;
+    state.wave.frequency = wave_.frequency;
+    state.wave.timer = wave_.timer;
+    state.wave.position = wave_.position;
+    state.wave.sample_buffer = wave_.sample_buffer;
+    state.wave.length_enable = wave_.length_enable;
+    state.wave.enabled = wave_.enabled;
+    state.wave.dac_enabled = wave_.dac_enabled;
+
+    state.noise.length_load = noise_.length_load;
+    state.noise.envelope = noise_.envelope;
+    state.noise.polynomial = noise_.polynomial;
+    state.noise.control = noise_.control;
+    state.noise.length_counter = noise_.length_counter;
+    state.noise.timer = noise_.timer;
+    state.noise.volume = noise_.volume;
+    state.noise.envelope_timer = noise_.envelope_timer;
+    state.noise.lfsr = noise_.lfsr;
+    state.noise.length_enable = noise_.length_enable;
+    state.noise.enabled = noise_.enabled;
+    state.noise.dac_enabled = noise_.dac_enabled;
+
+    return state;
+}
+
+void APU::RestoreState(const ApuState &state) noexcept
+{
+    sample_accumulator_ = state.sample_accumulator;
+    frame_timer_ = state.frame_timer;
+    frame_step_ = state.frame_step;
+    powered_ = state.powered;
+    recording_ = state.recording;
+    nr50_ = state.nr50;
+    nr51_ = state.nr51;
+    wave_ram_ = state.wave_ram;
+
+    const auto restorePulse = [](PulseChannel &pulse, const ApuPulseState &in) noexcept {
+        pulse.sweep = in.sweep;
+        pulse.duty_length = in.duty_length;
+        pulse.envelope = in.envelope;
+        pulse.frequency_low = in.frequency_low;
+        pulse.control = in.control;
+        pulse.length_counter = in.length_counter;
+        pulse.frequency = in.frequency;
+        pulse.timer = in.timer;
+        pulse.duty_position = in.duty_position;
+        pulse.volume = in.volume;
+        pulse.envelope_timer = in.envelope_timer;
+        pulse.sweep_timer = in.sweep_timer;
+        pulse.sweep_shadow = in.sweep_shadow;
+        pulse.length_enable = in.length_enable;
+        pulse.enabled = in.enabled;
+        pulse.dac_enabled = in.dac_enabled;
+        pulse.sweep_enabled = in.sweep_enabled;
+    };
+
+    restorePulse(pulse1_, state.pulse1);
+    restorePulse(pulse2_, state.pulse2);
+
+    wave_.dac = state.wave.dac;
+    wave_.length_load = state.wave.length_load;
+    wave_.volume = state.wave.volume;
+    wave_.frequency_low = state.wave.frequency_low;
+    wave_.control = state.wave.control;
+    wave_.length_counter = state.wave.length_counter;
+    wave_.frequency = state.wave.frequency;
+    wave_.timer = state.wave.timer;
+    wave_.position = state.wave.position;
+    wave_.sample_buffer = state.wave.sample_buffer;
+    wave_.length_enable = state.wave.length_enable;
+    wave_.enabled = state.wave.enabled;
+    wave_.dac_enabled = state.wave.dac_enabled;
+
+    noise_.length_load = state.noise.length_load;
+    noise_.envelope = state.noise.envelope;
+    noise_.polynomial = state.noise.polynomial;
+    noise_.control = state.noise.control;
+    noise_.length_counter = state.noise.length_counter;
+    noise_.timer = state.noise.timer;
+    noise_.volume = state.noise.volume;
+    noise_.envelope_timer = state.noise.envelope_timer;
+    noise_.lfsr = state.noise.lfsr;
+    noise_.length_enable = state.noise.length_enable;
+    noise_.enabled = state.noise.enabled;
+    noise_.dac_enabled = state.noise.dac_enabled;
+}

@@ -53,6 +53,12 @@ public:
     [[nodiscard]] const std::string &SerialOutput() const noexcept { return serial_output_; }
     void ClearSerialOutput() noexcept { serial_output_.clear(); }
 
+    [[nodiscard]] const Joypad &GetJoypad() const noexcept { return joypad_; }
+    [[nodiscard]] const Timer &GetTimer() const noexcept { return timer_; }
+
+    [[nodiscard]] BusState CaptureState() const;
+    void RestoreState(const BusState &state) noexcept;
+
 private:
     Byte ReadIo(Word address) noexcept;
     void WriteIo(Word address, Byte value) noexcept;

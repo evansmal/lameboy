@@ -498,3 +498,47 @@ void PPU::WriteRegister(Word address, Byte value) noexcept
         break;
     }
 }
+
+PpuState PPU::CaptureState() const noexcept
+{
+    PpuState state;
+    state.lcdc = lcdc_;
+    state.stat = stat_;
+    state.scy = scy_;
+    state.scx = scx_;
+    state.ly = ly_;
+    state.lyc = lyc_;
+    state.bgp = bgp_;
+    state.obp0 = obp0_;
+    state.obp1 = obp1_;
+    state.wy = wy_;
+    state.wx = wx_;
+    state.mode = mode_;
+    state.dots = dots_;
+    state.window_line = window_line_;
+    state.frame_complete = frame_complete_;
+    state.lyc_coincidence = lyc_coincidence_;
+    state.framebuffer = framebuffer_;
+    return state;
+}
+
+void PPU::RestoreState(const PpuState &state) noexcept
+{
+    lcdc_ = state.lcdc;
+    stat_ = state.stat;
+    scy_ = state.scy;
+    scx_ = state.scx;
+    ly_ = state.ly;
+    lyc_ = state.lyc;
+    bgp_ = state.bgp;
+    obp0_ = state.obp0;
+    obp1_ = state.obp1;
+    wy_ = state.wy;
+    wx_ = state.wx;
+    mode_ = state.mode;
+    dots_ = state.dots;
+    window_line_ = state.window_line;
+    frame_complete_ = state.frame_complete;
+    lyc_coincidence_ = state.lyc_coincidence;
+    framebuffer_ = state.framebuffer;
+}

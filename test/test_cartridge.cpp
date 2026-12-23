@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <expected>
 #include <filesystem>
@@ -700,6 +701,9 @@ void TestMbc3RamAndRtc()
     Cartridge cart = FromBytesOk(std::move(rom));
     CHECK_EQ(cart.RamSize(), 32768);
 
+    std::int64_t now = 1'700'000'000;
+    cart.SetRtcTimeSource([&now]() -> std::int64_t { return now; });
+
     // RAM disabled initially.
     CHECK_EQ(cart.ReadRam(0xA000), 0xFF);
     cart.WriteRam(0xA000, 0x11);
@@ -758,50 +762,59 @@ void TestMbc3RamAndRtc()
     cart.WriteRam(0xC000, 0x77);
     CHECK_EQ(cart.ReadRam(0xA000), 0x31);
 
-    // RTC register select and latch.
-    cart.Write(0x4000, 0x08); // Seconds.
-    CHECK_EQ(cart.ReadRam(0xA000), 0x00);
-    cart.Write(0x6000, 0x00);
-    cart.Write(0x6000, 0x01);
-    CHECK_EQ(cart.ReadRam(0xA000), 0x01);
+    auto latch = [&cart]() {
+        cart.Write(0x6000, 0x00);
+        cart.Write(0x6000, 0x01);
+    };
+    auto readRtc = [&cart](Byte reg) -> Byte {
+        cart.Write(0x4000, reg);
+        return cart.ReadRam(0xA000);
+    };
+    auto writeRtc = [&cart](Byte reg, Byte value) {
+        cart.Write(0x4000, reg);
+        cart.WriteRam(0xA000, value);
+    };
+
+    // RTC registers start at zero and are driven by the injected wall clock.
+    latch();
+    CHECK_EQ(readRtc(0x08), 0x00); // Seconds.
+    CHECK_EQ(readRtc(0x09), 0x00); // Minutes.
+    CHECK_EQ(readRtc(0x0A), 0x00); // Hours.
+    CHECK_EQ(readRtc(0x0B), 0x00); // Day low.
+    CHECK_EQ(readRtc(0x0C), 0x00); // Day high.
+
+    now += 1;
+    latch();
+    CHECK_EQ(readRtc(0x08), 0x01);
+    // Latching again without time passing does not advance the clock.
+    latch();
+    CHECK_EQ(readRtc(0x08), 0x01);
     // A latch without the 0x00 -> 0x01 sequence does nothing.
+    now += 1;
+    cart.Write(0x4000, 0x08);
     cart.Write(0x6000, 0x01);
     CHECK_EQ(cart.ReadRam(0xA000), 0x01);
     cart.Write(0x6000, 0x00);
     cart.Write(0x6000, 0x02);
     cart.Write(0x6000, 0x01);
     CHECK_EQ(cart.ReadRam(0xA000), 0x01);
-    // Another valid latch advances to 2.
-    cart.Write(0x6000, 0x00);
-    cart.Write(0x6000, 0x01);
-    CHECK_EQ(cart.ReadRam(0xA000), 0x02);
+    // A full latch after another second exposes 2.
+    latch();
+    CHECK_EQ(readRtc(0x08), 0x02);
 
-    // Other RTC registers start at zero.
-    cart.Write(0x4000, 0x09);
-    CHECK_EQ(cart.ReadRam(0xA000), 0x00);
-    cart.Write(0x4000, 0x0A);
-    CHECK_EQ(cart.ReadRam(0xA000), 0x00);
-    cart.Write(0x4000, 0x0B);
-    CHECK_EQ(cart.ReadRam(0xA000), 0x00);
-    cart.Write(0x4000, 0x0C);
-    CHECK_EQ(cart.ReadRam(0xA000), 0x00);
-
-    // RTC writes update registers and are immediately readable.
-    cart.Write(0x4000, 0x08);
-    cart.WriteRam(0xA000, 0x2A);
-    CHECK_EQ(cart.ReadRam(0xA000), 0x2A);
-    cart.Write(0x4000, 0x09);
-    cart.WriteRam(0xA000, 0x15);
-    CHECK_EQ(cart.ReadRam(0xA000), 0x15);
-    cart.Write(0x4000, 0x0A);
-    cart.WriteRam(0xA000, 0x17);
-    CHECK_EQ(cart.ReadRam(0xA000), 0x17);
-    cart.Write(0x4000, 0x0B);
-    cart.WriteRam(0xA000, 0xFE);
-    CHECK_EQ(cart.ReadRam(0xA000), 0xFE);
-    cart.Write(0x4000, 0x0C);
-    cart.WriteRam(0xA000, 0x01);
-    CHECK_EQ(cart.ReadRam(0xA000), 0x01);
+    // Writes update live RTC registers; latched values change on next latch.
+    writeRtc(0x08, 0x2A);
+    writeRtc(0x09, 0x15);
+    writeRtc(0x0A, 0x17);
+    writeRtc(0x0B, 0xFE);
+    writeRtc(0x0C, 0x01);
+    CHECK_EQ(readRtc(0x08), 0x02); // Still the old latched snapshot.
+    latch();
+    CHECK_EQ(readRtc(0x08), 0x2A);
+    CHECK_EQ(readRtc(0x09), 0x15);
+    CHECK_EQ(readRtc(0x0A), 0x17);
+    CHECK_EQ(readRtc(0x0B), 0xFE);
+    CHECK_EQ(readRtc(0x0C), 0x01);
 
     // Invalid RTC selectors are ignored (selection remains day high).
     cart.Write(0x4000, 0x0D);
@@ -809,34 +822,76 @@ void TestMbc3RamAndRtc()
     cart.Write(0x4000, 0x7F);
     CHECK_EQ(cart.ReadRam(0xA000), 0x01);
 
-    // Latch advances seconds (0x2A -> 0x2B).
-    cart.Write(0x4000, 0x08);
-    cart.Write(0x6000, 0x00);
-    cart.Write(0x6000, 0x01);
-    CHECK_EQ(cart.ReadRam(0xA000), 0x2B);
+    // Rollover across seconds/minutes/hours/day (day 0x1FE -> 0x1FF).
+    writeRtc(0x08, 59);
+    writeRtc(0x09, 59);
+    writeRtc(0x0A, 23);
+    writeRtc(0x0B, 0xFE);
+    writeRtc(0x0C, 0x01);
+    now += 1;
+    latch();
+    CHECK_EQ(readRtc(0x08), 0x00);
+    CHECK_EQ(readRtc(0x09), 0x00);
+    CHECK_EQ(readRtc(0x0A), 0x00);
+    CHECK_EQ(readRtc(0x0B), 0xFF);
+    CHECK_EQ(readRtc(0x0C), 0x01);
 
-    // Rollover across seconds/minutes/hours/day.
-    cart.WriteRam(0xA000, 59); // Seconds.
-    cart.Write(0x4000, 0x09);
-    cart.WriteRam(0xA000, 59); // Minutes.
-    cart.Write(0x4000, 0x0A);
-    cart.WriteRam(0xA000, 23); // Hours.
-    cart.Write(0x4000, 0x0B);
-    cart.WriteRam(0xA000, 0xFE); // Day low (day 0x0FE).
-    cart.Write(0x4000, 0x0C);
-    cart.WriteRam(0xA000, 0x01); // Day high (day 0x1FE).
-    cart.Write(0x6000, 0x00);
-    cart.Write(0x6000, 0x01);
-    cart.Write(0x4000, 0x08);
-    CHECK_EQ(cart.ReadRam(0xA000), 0x00);
-    cart.Write(0x4000, 0x09);
-    CHECK_EQ(cart.ReadRam(0xA000), 0x00);
-    cart.Write(0x4000, 0x0A);
-    CHECK_EQ(cart.ReadRam(0xA000), 0x00);
-    cart.Write(0x4000, 0x0B);
-    CHECK_EQ(cart.ReadRam(0xA000), 0xFF);
-    cart.Write(0x4000, 0x0C);
-    CHECK_EQ(cart.ReadRam(0xA000), 0x01);
+    // Day 0x1FF -> 0 wraps and sets the day carry flag (day-high bit 7).
+    writeRtc(0x08, 59);
+    writeRtc(0x09, 59);
+    writeRtc(0x0A, 23);
+    now += 1;
+    latch();
+    CHECK_EQ(readRtc(0x08), 0x00);
+    CHECK_EQ(readRtc(0x09), 0x00);
+    CHECK_EQ(readRtc(0x0A), 0x00);
+    CHECK_EQ(readRtc(0x0B), 0x00);
+    CHECK_EQ(readRtc(0x0C), 0x80);
+    // Carry persists as days continue counting.
+    now += 1;
+    latch();
+    CHECK_EQ(readRtc(0x08), 0x01);
+    CHECK_EQ(readRtc(0x0B), 0x00);
+    CHECK_EQ(readRtc(0x0C), 0x80);
+    // Guest can clear the carry flag by writing day-high bit 7.
+    writeRtc(0x0C, 0x00);
+    latch();
+    CHECK_EQ(readRtc(0x0C), 0x00);
+
+    // Halt bit (day-high bit 6) freezes the clock.
+    writeRtc(0x0C, 0x40);
+    now += 1000;
+    latch();
+    CHECK_EQ(readRtc(0x08), 0x01);
+    CHECK_EQ(readRtc(0x0B), 0x00);
+    CHECK_EQ(readRtc(0x0C), 0x40);
+    // Clearing halt resumes counting from the current wall-clock time.
+    writeRtc(0x0C, 0x00);
+    now += 5;
+    latch();
+    CHECK_EQ(readRtc(0x08), 0x06);
+    CHECK_EQ(readRtc(0x0C), 0x00);
+
+    // Invalid seconds/minutes/hours writes are normalized to valid ranges.
+    writeRtc(0x08, 75);
+    writeRtc(0x09, 61);
+    writeRtc(0x0A, 25);
+    latch();
+    CHECK_EQ(readRtc(0x08), 15);
+    CHECK_EQ(readRtc(0x09), 1);
+    CHECK_EQ(readRtc(0x0A), 1);
+
+    // A jump of a full 512-day RTC cycle wraps and sets carry.
+    writeRtc(0x08, 0);
+    writeRtc(0x09, 0);
+    writeRtc(0x0A, 0);
+    writeRtc(0x0B, 0);
+    writeRtc(0x0C, 0);
+    now += 512LL * 86400LL;
+    latch();
+    CHECK_EQ(readRtc(0x08), 0x00);
+    CHECK_EQ(readRtc(0x0B), 0x00);
+    CHECK_EQ(readRtc(0x0C), 0x80);
 
     // 8 KiB RAM has one bank; bank selects 1..3 mask to bank 0.
     auto ram8kRom = BuildRom(0x8000, CartridgeType::Mbc3Ram, 0, 2, "MBC3RAM8K");
@@ -853,6 +908,8 @@ void TestMbc3RamAndRtc()
         BuildRom(0x8000, CartridgeType::Mbc3TimerBattery, 0, 0, "MBC3TIMER");
     Cartridge timer = FromBytesOk(std::move(timerRom));
     CHECK_EQ(timer.RamSize(), 0);
+    std::int64_t timerNow = 2'000'000;
+    timer.SetRtcTimeSource([&timerNow]() -> std::int64_t { return timerNow; });
     timer.Write(0x0000, 0x0A);
     CHECK_EQ(timer.ReadRam(0xA000), 0xFF); // RAM bank 0, no RAM.
     timer.WriteRam(0xA000, 0x12);
@@ -860,8 +917,14 @@ void TestMbc3RamAndRtc()
     timer.Write(0x4000, 0x08);
     timer.Write(0x6000, 0x00);
     timer.Write(0x6000, 0x01);
-    CHECK_EQ(timer.ReadRam(0xA000), 0x01);
+    CHECK_EQ(timer.ReadRam(0xA000), 0x00);
+    timerNow += 5;
+    timer.Write(0x6000, 0x00);
+    timer.Write(0x6000, 0x01);
+    CHECK_EQ(timer.ReadRam(0xA000), 0x05);
     timer.WriteRam(0xA000, 0x0A);
+    timer.Write(0x6000, 0x00);
+    timer.Write(0x6000, 0x01);
     CHECK_EQ(timer.ReadRam(0xA000), 0x0A);
     timer.Write(0x0000, 0x00);
     CHECK_EQ(timer.ReadRam(0xA000), 0xFF);

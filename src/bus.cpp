@@ -294,3 +294,47 @@ void Bus::StartDma(Byte value) noexcept
         oam_[i] = Read(static_cast<Word>(source + i));
     }
 }
+
+BusState Bus::CaptureState() const
+{
+    BusState state;
+    state.vram = vram_;
+    state.wram = wram_;
+    state.oam = oam_;
+    state.hram = hram_;
+    state.io = io_;
+    state.interrupt_enable = interrupt_enable_;
+    state.interrupt_flags = interrupt_flags_;
+    state.serial_data = serial_data_;
+    state.serial_control = serial_control_;
+    state.dma_register = dma_register_;
+    state.boot_rom_enabled = boot_rom_enabled_;
+    state.serial_output = serial_output_;
+    state.ppu = ppu_.CaptureState();
+    state.timer = timer_.CaptureState();
+    state.joypad = joypad_.CaptureState();
+    state.apu = apu_.CaptureState();
+    state.cartridge = cartridge_.CaptureState();
+    return state;
+}
+
+void Bus::RestoreState(const BusState &state) noexcept
+{
+    vram_ = state.vram;
+    wram_ = state.wram;
+    oam_ = state.oam;
+    hram_ = state.hram;
+    io_ = state.io;
+    interrupt_enable_ = state.interrupt_enable;
+    interrupt_flags_ = state.interrupt_flags;
+    serial_data_ = state.serial_data;
+    serial_control_ = state.serial_control;
+    dma_register_ = state.dma_register;
+    boot_rom_enabled_ = state.boot_rom_enabled;
+    serial_output_ = state.serial_output;
+    ppu_.RestoreState(state.ppu);
+    timer_.RestoreState(state.timer);
+    joypad_.RestoreState(state.joypad);
+    apu_.RestoreState(state.apu);
+    cartridge_.RestoreState(state.cartridge);
+}
