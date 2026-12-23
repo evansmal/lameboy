@@ -2,31 +2,9 @@
 # Format: one ROM path relative to the Mooneye suite root per line.
 # Remove entries as the tests start passing; run_mooneye.py flags unexpected passes.
 
-acceptance/add_sp_e_timing.gb
-acceptance/call_cc_timing.gb
-acceptance/call_cc_timing2.gb
-acceptance/call_timing.gb
-acceptance/call_timing2.gb
-acceptance/di_timing-GS.gb
-acceptance/halt_ime1_timing2-GS.gb
-acceptance/interrupts/ie_push.gb
-acceptance/jp_cc_timing.gb
-acceptance/jp_timing.gb
-acceptance/ld_hl_sp_e_timing.gb
-acceptance/oam_dma_restart.gb
-acceptance/oam_dma_start.gb
-acceptance/oam_dma_timing.gb
-acceptance/pop_timing.gb
 acceptance/ppu/hblank_ly_scx_timing-GS.gb
-acceptance/ppu/intr_1_2_timing-GS.gb
-acceptance/ppu/intr_2_0_timing.gb
 acceptance/ppu/intr_2_mode0_timing_sprites.gb
 acceptance/ppu/lcdon_timing-GS.gb
 acceptance/ppu/lcdon_write_timing-GS.gb
 acceptance/ppu/stat_lyc_onoff.gb
 acceptance/ppu/vblank_stat_intr-GS.gb
-acceptance/push_timing.gb
-acceptance/ret_timing.gb
-acceptance/reti_timing.gb
-acceptance/rst_timing.gb
-acceptance/serial/boot_sclk_align-dmgABCmgb.gb
