@@ -1,5 +1,7 @@
 # lameboy
 
+![CI](https://github.com/evansmal/lameboy/actions/workflows/ci.yml/badge.svg)
+
 A Game Boy (DMG) emulator written in modern C++23.
 
 ## What works
