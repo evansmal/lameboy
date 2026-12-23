@@ -3,9 +3,6 @@
 # Remove entries as the tests start passing; run_mooneye.py flags unexpected passes.
 
 acceptance/add_sp_e_timing.gb
-acceptance/bits/unused_hwio-GS.gb
-acceptance/boot_div-dmgABCmgb.gb
-acceptance/boot_hwio-dmgABCmgb.gb
 acceptance/call_cc_timing.gb
 acceptance/call_cc_timing2.gb
 acceptance/call_timing.gb
@@ -33,11 +30,3 @@ acceptance/ret_timing.gb
 acceptance/reti_timing.gb
 acceptance/rst_timing.gb
 acceptance/serial/boot_sclk_align-dmgABCmgb.gb
-emulator-only/mbc1/bits_ramg.gb
-emulator-only/mbc1/multicart_rom_8Mb.gb
-emulator-only/mbc1/rom_1Mb.gb
-emulator-only/mbc1/rom_2Mb.gb
-emulator-only/mbc1/rom_512kb.gb
-emulator-only/mbc2/bits_ramg.gb
-emulator-only/mbc2/rom_1Mb.gb
-emulator-only/mbc2/rom_512kb.gb
