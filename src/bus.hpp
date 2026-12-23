@@ -1,8 +1,10 @@
 #pragma once
 
 #include <array>
+#include <optional>
 #include <string>
 
+#include "bootrom.hpp"
 #include "cartridge.hpp"
 #include "joypad.hpp"
 #include "memory.hpp"
@@ -13,8 +15,11 @@
 class Bus final : public Memory, public PpuMemory
 {
 public:
-    explicit Bus(Cartridge cartridge);
+    explicit Bus(Cartridge cartridge, std::optional<BootRom> boot_rom = std::nullopt);
 
+    // Resets memory and peripherals to the power-on state. With a boot ROM
+    // loaded this is the pre-boot powered-off state and the boot ROM mapping
+    // is re-enabled; without one it is the existing post-boot DMG state.
     void Reset() noexcept;
 
     // Memory interface used by CPU.
@@ -34,6 +39,12 @@ public:
     [[nodiscard]] const PPU &GetPPU() const noexcept { return ppu_; }
     [[nodiscard]] Timer &GetTimer() noexcept { return timer_; }
     [[nodiscard]] Joypad &GetJoypad() noexcept { return joypad_; }
+    [[nodiscard]] bool HasBootRom() const noexcept { return boot_rom_.has_value(); }
+    [[nodiscard]] bool BootRomEnabled() const noexcept { return boot_rom_enabled_; }
+    [[nodiscard]] const BootRom *GetBootRom() const noexcept
+    {
+        return boot_rom_ ? &*boot_rom_ : nullptr;
+    }
 
     // Output captured from serial transfers (Blargg test ROMs etc.).
     [[nodiscard]] const std::string &SerialOutput() const noexcept { return serial_output_; }
@@ -45,6 +56,7 @@ private:
     void StartDma(Byte value) noexcept;
 
     Cartridge cartridge_;
+    std::optional<BootRom> boot_rom_;
     PPU ppu_;
     Timer timer_;
     Joypad joypad_;
@@ -55,6 +67,7 @@ private:
     std::array<Byte, 0x7F> hram_{};
     std::array<Byte, 0x80> io_{};
 
+    bool boot_rom_enabled_ = false;
     Byte interrupt_enable_ = 0;
     Byte interrupt_flags_ = 0;
     Byte serial_data_ = 0;

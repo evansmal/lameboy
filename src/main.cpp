@@ -18,6 +18,7 @@
 #include <utility>
 #include <vector>
 
+#include "bootrom.hpp"
 #include "cartridge.hpp"
 #include "cpu.hpp"
 #include "decoder.hpp"
@@ -32,6 +33,7 @@ namespace
 {
 
 constexpr std::string_view kUsage = R"(Usage: lameboy <rom_filepath> [options]
+  --boot-rom FILE     Load a 256-byte DMG boot ROM and start from 0x0000
   --frames N          Run N frames (default: 600)
   --dump FILE         Write the final framebuffer as a PPM image
   --trace             Print decoded instructions as they execute
@@ -51,6 +53,7 @@ struct PressEvent
 struct Options
 {
     std::string rom_path;
+    std::optional<std::string> boot_rom_path;
     unsigned frames = 600;
     std::optional<std::string> dump_path;
     bool trace = false;
@@ -120,7 +123,16 @@ bool ParseArgs(int argc, char **argv, Options &options)
             options.show_help = true;
             return true;
         }
-        if (arg == "--frames")
+        if (arg == "--boot-rom")
+        {
+            if (i + 1 >= argc)
+            {
+                std::println(stderr, "--boot-rom requires a path");
+                return false;
+            }
+            options.boot_rom_path = argv[++i];
+        }
+        else if (arg == "--frames")
         {
             if (i + 1 >= argc)
             {
@@ -357,6 +369,18 @@ int main(int argc, char **argv)
 
     try
     {
+        std::optional<BootRom> boot_rom;
+        if (options.boot_rom_path)
+        {
+            auto loaded_boot_rom = LoadBootRom(*options.boot_rom_path);
+            if (!loaded_boot_rom)
+            {
+                std::println(stderr, "Error: {}", loaded_boot_rom.error());
+                return EXIT_FAILURE;
+            }
+            boot_rom = std::move(*loaded_boot_rom);
+        }
+
         auto cartridge = Cartridge::Load(options.rom_path);
         if (!cartridge)
         {
@@ -365,7 +389,7 @@ int main(int argc, char **argv)
         }
         std::println("{}", cartridge->GetInfo());
 
-        System system(std::move(*cartridge));
+        System system(std::move(*cartridge), std::move(boot_rom));
         Joypad &joypad = system.GetBus().GetJoypad();
 
         if (options.interactive)

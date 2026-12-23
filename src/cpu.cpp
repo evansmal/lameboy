@@ -76,6 +76,16 @@ void CPU::Reset() noexcept
     halt_bug_ = false;
 }
 
+void CPU::ResetPreBoot() noexcept
+{
+    registers = {};
+    ime = false;
+    halted = false;
+    stopped = false;
+    ei_pending_ = false;
+    halt_bug_ = false;
+}
+
 void CPU::SetFlags(bool z, bool n, bool h, bool c) noexcept
 {
     registers.f = static_cast<Byte>((z ? FlagZeroMask : 0) |

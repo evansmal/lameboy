@@ -9,6 +9,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 add_compile_options(-O3 -Wall -Wextra -Wpedantic)
 
 add_library(liblameboy
+    src/bootrom.cpp
     src/cartridge.cpp
     src/cpu.cpp
     src/decoder.cpp
@@ -43,6 +44,10 @@ add_test(NAME timer-joypad COMMAND test-timer-joypad)
 add_executable(test-integration test/test_integration.cpp)
 target_link_libraries(test-integration PRIVATE liblameboy)
 add_test(NAME integration COMMAND test-integration WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+
+add_executable(test-bootrom test/test_bootrom.cpp)
+target_link_libraries(test-bootrom PRIVATE liblameboy)
+add_test(NAME bootrom COMMAND test-bootrom)
 
 add_executable(test-mts test/test_mts.cpp)
 target_link_libraries(test-mts PRIVATE liblameboy)

@@ -59,6 +59,27 @@ void PPU::Reset() noexcept
     lyc_coincidence_ = false;
 }
 
+void PPU::ResetPreBoot() noexcept
+{
+    framebuffer_.fill(0);
+    lcdc_ = 0x00;
+    stat_ = 0x00;
+    scy_ = 0;
+    scx_ = 0;
+    ly_ = 0;
+    lyc_ = 0;
+    bgp_ = 0;
+    obp0_ = 0;
+    obp1_ = 0;
+    wy_ = 0;
+    wx_ = 0;
+    mode_ = 0;
+    dots_ = 0;
+    window_line_ = 0;
+    frame_complete_ = false;
+    lyc_coincidence_ = false;
+}
+
 void PPU::Tick(unsigned cycles) noexcept
 {
     if (!LcdEnabled())

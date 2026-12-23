@@ -3,7 +3,12 @@
 #include <utility>
 
 System::System(Cartridge cartridge)
-    : bus_(std::move(cartridge)),
+    : System(std::move(cartridge), std::nullopt)
+{
+}
+
+System::System(Cartridge cartridge, std::optional<BootRom> boot_rom)
+    : bus_(std::move(cartridge), std::move(boot_rom)),
       cpu_()
 {
     Reset();
@@ -12,7 +17,14 @@ System::System(Cartridge cartridge)
 void System::Reset() noexcept
 {
     bus_.Reset();
-    cpu_.Reset();
+    if (bus_.HasBootRom())
+    {
+        cpu_.ResetPreBoot();
+    }
+    else
+    {
+        cpu_.Reset();
+    }
     instruction_count_ = 0;
 }
 

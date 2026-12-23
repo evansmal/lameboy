@@ -47,6 +47,13 @@ constexpr Word kMbc5RamBankEnd = 0x5FFF;
 
 constexpr Byte kRamEnableNibble = 0x0A;
 constexpr Byte kRamEnableMask = 0x0F;
+
+constexpr std::size_t kMbc2RamSize = 512;
+constexpr std::size_t kMbc2RamMask = kMbc2RamSize - 1;
+constexpr Word kMbc2RegisterSelectBit = 0x0100;
+constexpr Byte kMbc2RomBankMask = 0x0F;
+constexpr Byte kMbc2RamNibbleMask = 0x0F;
+constexpr Byte kMbc2RamHighNibble = 0xF0;
 constexpr Byte kMbc3RamBankMax = 0x03;
 constexpr Byte kMbc3RtcSelectMin = 0x08;
 constexpr Byte kMbc3RtcSelectMax = 0x0C;
@@ -98,6 +105,11 @@ constexpr std::array kMbc1Types = {
     CartridgeType::Mbc1RamBattery,
 };
 
+constexpr std::array kMbc2Types = {
+    CartridgeType::Mbc2,
+    CartridgeType::Mbc2Battery,
+};
+
 constexpr std::array kMbc3Types = {
     CartridgeType::Mbc3TimerBattery,
     CartridgeType::Mbc3TimerRamBattery,
@@ -120,6 +132,8 @@ constexpr std::array kRamCapableTypes = {
     CartridgeType::RomRamBattery,
     CartridgeType::Mbc1Ram,
     CartridgeType::Mbc1RamBattery,
+    CartridgeType::Mbc2,
+    CartridgeType::Mbc2Battery,
     CartridgeType::Mmm01Ram,
     CartridgeType::Mmm01RamBattery,
     CartridgeType::Mbc3TimerRamBattery,
@@ -131,6 +145,20 @@ constexpr std::array kRamCapableTypes = {
     CartridgeType::Mbc5RumbleRamBattery,
     CartridgeType::Mbc7SensorRumbleRamBattery,
     CartridgeType::PocketCamera,
+    CartridgeType::HuC1RamBattery,
+};
+
+constexpr std::array kBatteryTypes = {
+    CartridgeType::RomRamBattery,
+    CartridgeType::Mbc1RamBattery,
+    CartridgeType::Mbc2Battery,
+    CartridgeType::Mmm01RamBattery,
+    CartridgeType::Mbc3TimerBattery,
+    CartridgeType::Mbc3TimerRamBattery,
+    CartridgeType::Mbc3RamBattery,
+    CartridgeType::Mbc5RamBattery,
+    CartridgeType::Mbc5RumbleRamBattery,
+    CartridgeType::Mbc7SensorRumbleRamBattery,
     CartridgeType::HuC1RamBattery,
 };
 
@@ -149,6 +177,11 @@ constexpr bool ContainsType(const auto &types, CartridgeType type) noexcept
 constexpr bool IsMbc1Type(CartridgeType type) noexcept
 {
     return ContainsType(kMbc1Types, type);
+}
+
+constexpr bool IsMbc2Type(CartridgeType type) noexcept
+{
+    return ContainsType(kMbc2Types, type);
 }
 
 constexpr bool IsMbc3Type(CartridgeType type) noexcept
@@ -291,6 +324,8 @@ void Cartridge::Initialize()
     bank_high_ = 0;
     mode_ = 0;
 
+    mbc2_rom_bank_ = 1;
+
     mbc3_rom_bank_ = 1;
     mbc3_ram_rtc_select_ = 0;
     rtc_latch_armed_ = false;
@@ -344,7 +379,10 @@ void Cartridge::Initialize()
         std::ranges::fill(std::span<Byte>{rom_}.subspan(oldSize), kPaddingByte);
     }
 
-    const std::size_t ramSize = RamSizeForCode(ramSizeCode);
+    // MBC2 carts always have 512 bytes of built-in 4-bit RAM; the header RAM
+    // size code is ignored for them.
+    const std::size_t ramSize =
+        IsMbc2Type(type_) ? kMbc2RamSize : RamSizeForCode(ramSizeCode);
     ram_.assign(ramSize, Byte{0});
 }
 
@@ -404,6 +442,11 @@ std::size_t Cartridge::RomBankCount() const noexcept
 bool Cartridge::HasRam() const noexcept
 {
     return !ram_.empty() && TypeSupportsRam(type_);
+}
+
+bool Cartridge::HasBattery() const noexcept
+{
+    return ContainsType(kBatteryTypes, type_);
 }
 
 std::size_t Cartridge::MapRamOffset(Word address) const noexcept
@@ -490,6 +533,31 @@ Byte Cartridge::Read(Word address) noexcept
         return offset < rom_.size() ? rom_[offset] : 0xFF;
     }
 
+    if (IsMbc2Type(type_))
+    {
+        const std::size_t bankCount = RomBankCount();
+        if (address < kRomBankSwitchStart)
+        {
+            return static_cast<std::size_t>(address) < rom_.size()
+                       ? rom_[address]
+                       : 0xFF;
+        }
+        std::size_t bank =
+            static_cast<std::size_t>(mbc2_rom_bank_ & kMbc2RomBankMask);
+        if (bank == 0)
+        {
+            bank = 1;
+        }
+        bank = MaskBank(bank, bankCount);
+        if (bank == 0 && bankCount > 1)
+        {
+            bank = 1;
+        }
+        const std::size_t offset =
+            bank * kRomBankSize + static_cast<std::size_t>(address - kRomBankSwitchStart);
+        return offset < rom_.size() ? rom_[offset] : 0xFF;
+    }
+
     if (IsMbc3Type(type_))
     {
         const std::size_t bankCount = RomBankCount();
@@ -533,7 +601,7 @@ Byte Cartridge::Read(Word address) noexcept
     }
 
     // ROM-only (0x00, 0x08, 0x09) direct mapping.
-    // Remaining unsupported types (MBC2/MMM01/MBC6/MBC7/HuC etc.) use the same
+    // Remaining unsupported types (MMM01/MBC6/MBC7/HuC etc.) use the same
     // safe no-banking fallback: only the first 32 KiB window is linearly
     // addressable, and MBC control writes are ignored. This never reads out
     // of bounds.
@@ -564,6 +632,24 @@ void Cartridge::Write(Word address, Byte value) noexcept
         else
         {
             mode_ = static_cast<Byte>(value & 0x01);
+        }
+        return;
+    }
+
+    if (IsMbc2Type(type_))
+    {
+        if (address <= kMbc1RomBankEnd)
+        {
+            // A8 selects between the RAM enable latch (A8=0) and ROM bank
+            // register (A8=1) across the entire 0x0000-0x3FFF range.
+            if ((address & kMbc2RegisterSelectBit) == 0)
+            {
+                ram_enabled_ = (value & kRamEnableMask) == kRamEnableNibble;
+            }
+            else
+            {
+                mbc2_rom_bank_ = static_cast<Byte>(value & kMbc2RomBankMask);
+            }
         }
         return;
     }
@@ -644,6 +730,17 @@ Byte Cartridge::ReadRam(Word address) noexcept
         return 0xFF;
     }
 
+    if (IsMbc2Type(type_))
+    {
+        if (!ram_enabled_ || ram_.empty())
+        {
+            return 0xFF;
+        }
+        const std::size_t index =
+            static_cast<std::size_t>(address - kRamWindowStart) & kMbc2RamMask;
+        return static_cast<Byte>(kMbc2RamHighNibble | (ram_[index] & kMbc2RamNibbleMask));
+    }
+
     if (IsMbc3Type(type_))
     {
         if (!ram_enabled_)
@@ -680,6 +777,18 @@ void Cartridge::WriteRam(Word address, Byte value) noexcept
 {
     if (address < kRamWindowStart || address > kRamWindowEnd)
     {
+        return;
+    }
+
+    if (IsMbc2Type(type_))
+    {
+        if (!ram_enabled_ || ram_.empty())
+        {
+            return;
+        }
+        const std::size_t index =
+            static_cast<std::size_t>(address - kRamWindowStart) & kMbc2RamMask;
+        ram_[index] = static_cast<Byte>(value & kMbc2RamNibbleMask);
         return;
     }
 
