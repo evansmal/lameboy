@@ -8,7 +8,9 @@ namespace
 // TAC clock-select bits mapped to the divider bit that clocks TIMA.
 constexpr std::array<unsigned, 4> kClockBits{9, 3, 5, 7};
 
-constexpr Word kPostBootDivider = 0xABD4;
+// DIV high byte 0xAB as at DMG boot hand-off; low byte places the next
+// increment 52 T-cycles after PC=0x0100, matching Mooneye boot_div timing.
+constexpr Word kPostBootDivider = 0xABCC;
 
 constexpr Word kDividerRegister = 0xFF04;
 constexpr Word kCounterRegister = 0xFF05;
