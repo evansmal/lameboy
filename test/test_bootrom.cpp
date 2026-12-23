@@ -193,6 +193,12 @@ void TestNoBootRomStartup()
     CHECK_EQ(ppu.Ly(), 0);
     CHECK_EQ(ppu.Mode(), 2);
 
+    CHECK_EQ(bus.Read(0xFF00), 0xCF);
+    CHECK_EQ(bus.Read(0xFF02), 0x7E);
+    CHECK_EQ(bus.Read(0xFF04), 0xAB);
+    CHECK_EQ(bus.Read(0xFF0F), 0xE1);
+    CHECK_EQ(bus.Read(0xFF26), 0xF1);
+    CHECK_EQ(bus.Read(0xFF46), 0xFF);
     CHECK_EQ(bus.Read(0xFF50), 0xFF);
     CHECK_EQ(bus.Read(0x0000), 0x11);
     CHECK_EQ(bus.Read(0x0001), 0x22);

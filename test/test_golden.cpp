@@ -89,7 +89,9 @@ int main()
         constexpr std::array<GoldenCase, 3> kCases{{
             {"Tetris title screen (600 frames)", 0xede67e6bbcc17904ULL,
              TetrisTitleHash},
-            {"Tetris gameplay (600 + Start schedule)", 0x0925976ff93ba912ULL,
+            // Tetris reads DIV as an RNG seed; this hash reflects the DMG
+            // post-boot DIV phase (0xAB) instead of a zeroed divider.
+            {"Tetris gameplay (600 + Start schedule)", 0x43c66de1d4a5d422ULL,
              TetrisGameplayHash},
             {"Pokemon Blue intro (600 frames)", 0xc1fea6c5d794466dULL, PokemonBlueHash},
         }};

@@ -117,10 +117,13 @@ private:
     // Shared RAM enable latch (MBC1/MBC2/MBC3/MBC5).
     bool ram_enabled_ = false;
 
-    // MBC1 banking state.
+    // MBC1 banking state. Multicarts wire the second bank register one bit
+    // lower than a normal 64-bank MBC1 cartridge; the board variant is
+    // detected from the repeated headers during initialization.
     Byte rom_bank_low_ = 1;
     Byte bank_high_ = 0;
     Byte mode_ = 0;
+    bool mbc1_multicart_ = false;
 
     // MBC2 banking state (RAM has 512 4-bit entries stored one per byte).
     Byte mbc2_rom_bank_ = 1;

@@ -668,6 +668,10 @@ void TestBusIntegration()
     ASSERT(cartridge.has_value());
     Bus bus(std::move(*cartridge));
 
+    // Post-boot state has the APU powered on with channel 1 flagged active.
+    ASSERT(bus.Read(0xFF26) == 0xF1);
+    bus.Write(0xFF26, 0x00);
+    ASSERT(bus.Read(0xFF26) == 0x70);
     bus.Write(0xFF26, 0x80);
     ASSERT(bus.Read(0xFF26) == 0xF0);
     bus.Write(0xFF24, 0xAB);
@@ -695,7 +699,7 @@ void TestBusIntegration()
     ASSERT(!bus.GetAPU().Samples().empty());
 
     bus.Reset();
-    ASSERT(bus.Read(0xFF26) == 0x70);
+    ASSERT(bus.Read(0xFF26) == 0xF1);
     ASSERT(bus.GetAPU().Samples().empty());
 }
 

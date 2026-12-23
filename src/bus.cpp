@@ -72,14 +72,20 @@ void Bus::Reset() noexcept
     if (boot_rom_enabled_)
     {
         ppu_.ResetPreBoot();
+        timer_.Reset();
+        joypad_.Reset();
+        apu_.Reset();
     }
     else
     {
+        // Hardware hand-off state left by the DMG boot ROM.
         ppu_.Reset();
+        timer_.ResetPostBoot();
+        joypad_.ResetPostBoot();
+        apu_.ResetPostBoot();
+        interrupt_flags_ = 0x01; // VBlank flag set at hand-off.
+        dma_register_ = 0xFF;
     }
-    timer_.Reset();
-    joypad_.Reset();
-    apu_.Reset();
 }
 
 Byte Bus::Read(Word address) noexcept
@@ -225,7 +231,8 @@ Byte Bus::ReadIo(Word address) noexcept
     case kSerialDataRegister:
         return serial_data_;
     case kSerialControlRegister:
-        return serial_control_;
+        // Bits 6-1 are unused and read as 1 on DMG.
+        return static_cast<Byte>(0x7E | (serial_control_ & 0x81));
     case kDividerRegister:
     case 0xFF05:
     case 0xFF06:
@@ -251,7 +258,8 @@ Byte Bus::ReadIo(Word address) noexcept
     {
         return ppu_.ReadRegister(address);
     }
-    return io_[address - kIoStart];
+    // Unmapped DMG I/O addresses read as 0xFF.
+    return 0xFF;
 }
 
 void Bus::WriteIo(Word address, Byte value) noexcept
@@ -265,12 +273,12 @@ void Bus::WriteIo(Word address, Byte value) noexcept
         serial_data_ = value;
         return;
     case kSerialControlRegister:
-        serial_control_ = value;
+        serial_control_ = static_cast<Byte>(value & 0x81);
         if ((value & 0x81) == 0x81)
         {
             serial_output_.push_back(static_cast<char>(serial_data_));
             serial_data_ = 0xFF;
-            serial_control_ = static_cast<Byte>(value & static_cast<Byte>(~0x80u));
+            serial_control_ = static_cast<Byte>(value & 0x01);
             RequestInterrupt(Interrupt::Serial);
         }
         return;
@@ -304,7 +312,7 @@ void Bus::WriteIo(Word address, Byte value) noexcept
         ppu_.WriteRegister(address, value);
         return;
     }
-    io_[address - kIoStart] = value;
+    // Writes to unmapped DMG I/O addresses are ignored.
 }
 
 void Bus::StartDma(Byte value) noexcept

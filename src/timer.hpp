@@ -13,6 +13,9 @@ public:
     Timer() noexcept;
 
     void Reset() noexcept;
+    // DMG post-boot state: DIV starts at 0xAB with a phase that places the
+    // first instruction fetch at PC=0x0100 at the hardware hand-off point.
+    void ResetPostBoot() noexcept;
     void Tick(unsigned cycles) noexcept;
 
     // Memory-mapped registers FF04-FF07.

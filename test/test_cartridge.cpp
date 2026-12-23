@@ -452,6 +452,14 @@ void TestMbc1RomBanking()
     cart.Write(0xFFFF, 3);
     CHECK_EQ(cart.Read(0x4000), ExpectedBankByte(2));
 
+    // Masking happens after the 0-bank increment, so a bank number that
+    // wraps to 0 selects bank 0 (not bank 1).
+    cart.Write(0x2000, 4);
+    CHECK_EQ(cart.Read(0x4000), kBank0Fill);
+    cart.Write(0x2000, 5);
+    CHECK_EQ(cart.Read(0x4000), ExpectedBankByte(1));
+    cart.Write(0x2000, 1);
+
     // 1 MiB = 64 banks: high bits and masking.
     auto rom1m = BuildRom(1u << 20, CartridgeType::Mbc1, 5, 0, "MBC1ONE");
     Cartridge cart1m = FromBytesOk(std::move(rom1m));
@@ -507,6 +515,70 @@ void TestMbc1RomBanking()
     cart2m.Write(0x6000, 0xFF);
     CHECK_EQ(cart2m.Read(0x0100), ExpectedBankByte(96));
     CHECK_EQ(cart2m.Read(0x4000), ExpectedBankByte(97));
+}
+
+void TestMbc1MulticartBanking()
+{
+    // 8 Mbit MBC1 multicart: every 16 KiB bank carries a valid header.
+    const std::size_t bankCount = 64;
+    std::vector<Byte> rom(bankCount * kBankSize);
+    for (std::size_t bank = 0; bank < bankCount; ++bank)
+    {
+        for (std::size_t i = 0; i < kBankSize; ++i)
+        {
+            rom[bank * kBankSize + i] = static_cast<Byte>((bank == 0 && i == 0) ? 0 : bank);
+        }
+        // Place the standard Nintendo logo and a matching header checksum in
+        // every bank, as real 8 Mbit MBC1 multicarts do.
+        const std::size_t base = bank * kBankSize;
+        constexpr std::array<Byte, 48> kLogo{{
+            0xCE, 0xED, 0x66, 0x66, 0xCC, 0x0D, 0x00, 0x0B,
+            0x03, 0x73, 0x00, 0x83, 0x00, 0x0C, 0x00, 0x0D,
+            0x00, 0x08, 0x11, 0x1F, 0x88, 0x89, 0x00, 0x0E,
+            0xDC, 0xCC, 0x6E, 0xE6, 0xDD, 0xDD, 0xD9, 0x99,
+            0xBB, 0xBB, 0x67, 0x63, 0x6E, 0x0E, 0xEC, 0xCC,
+            0xDD, 0xDC, 0x99, 0x9F, 0xBB, 0xB9, 0x33, 0x3E,
+        }};
+        std::copy(kLogo.begin(), kLogo.end(), rom.begin() + static_cast<std::ptrdiff_t>(base + 0x104));
+        for (std::size_t i = 0x134; i <= 0x14C; ++i)
+        {
+            rom[base + i] = 0;
+        }
+        rom[base + 0x147] = 0x01; // MBC1
+        rom[base + 0x148] = 5;    // 64 banks
+        rom[base + 0x149] = 0;
+        Byte checksum = 0;
+        for (std::size_t i = 0x134; i <= 0x14C; ++i)
+        {
+            checksum = static_cast<Byte>(checksum - rom[base + i] - 1);
+        }
+        rom[base + 0x14D] = checksum;
+    }
+    Cartridge cart = FromBytesOk(std::move(rom));
+    CHECK_EQ(cart.RomSize(), bankCount * kBankSize);
+
+    // Mode 0: fixed bank 0; switchable bank uses low 4 bits of BANK1 and
+    // BANK2 wired one bit lower.
+    cart.Write(0x2000, 16); // Low-4 zero but BANK1 nonzero -> bank 0.
+    CHECK_EQ(cart.Read(0x4000), 0);
+    cart.Write(0x2000, 0); // Low-4 zero and BANK1 zero -> bank 1.
+    CHECK_EQ(cart.Read(0x4000), 1);
+    cart.Write(0x4000, 1); // BANK2 bit0 adds 16.
+    CHECK_EQ(cart.Read(0x4000), 17);
+    cart.Write(0x4000, 3); // BANK2 = 3 adds 48.
+    cart.Write(0x2000, 15);
+    CHECK_EQ(cart.Read(0x4000), 63);
+
+    // Mode 1: lower window maps BANK2 into bank bits 4-5.
+    cart.Write(0x4000, 0);
+    cart.Write(0x6000, 1);
+    CHECK_EQ(cart.Read(0x0000), 0);
+    cart.Write(0x4000, 1);
+    CHECK_EQ(cart.Read(0x0000), 16);
+    cart.Write(0x4000, 2);
+    CHECK_EQ(cart.Read(0x0000), 32);
+    cart.Write(0x4000, 3);
+    CHECK_EQ(cart.Read(0x0000), 48);
 }
 
 void TestMbc1RamBanking()
@@ -1124,7 +1196,9 @@ void TestMbc2BankingAndRam()
     CHECK_EQ(cart.Read(0x4000), ExpectedBankByte(2));
     cart.Write(0x0100, 0x07); // 7 masked to 3.
     CHECK_EQ(cart.Read(0x4000), ExpectedBankByte(3));
-    cart.Write(0x0100, 0x04); // Masked to 0 -> 1.
+    cart.Write(0x0100, 0x04); // Masked to bank 0 (no post-mask 0 -> 1 fixup).
+    CHECK_EQ(cart.Read(0x4000), kBank0Fill);
+    cart.Write(0x0100, 0x05); // 5 masked to 1.
     CHECK_EQ(cart.Read(0x4000), ExpectedBankByte(1));
 
     // Writes in 0x4000-0x7FFF are ignored on MBC2.
@@ -1218,6 +1292,7 @@ int main()
     TestHeaderParsingAndInfo();
     TestRomOnly();
     TestMbc1RomBanking();
+    TestMbc1MulticartBanking();
     TestMbc1RamBanking();
     TestMbc1RamSizesAndMissingRam();
     TestMbc3RomBanking();
