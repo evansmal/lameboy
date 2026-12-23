@@ -1,7 +1,11 @@
 # Build directory
 build
+build-*
 .cache
 compile_commands.json
+
+# Screenshots
+*.ppm
 
 # Prerequisites
 *.d

@@ -2,207 +2,256 @@
 
 #include <utility>
 
+namespace
+{
+
+constexpr Word kRomWindowEnd = 0x7FFF;
+constexpr Word kVramStart = 0x8000;
+constexpr Word kVramEnd = 0x9FFF;
+constexpr Word kCartRamEnd = 0xBFFF;
+constexpr Word kWramStart = 0xC000;
+constexpr Word kWramEnd = 0xDFFF;
+constexpr Word kEchoStart = 0xE000;
+constexpr Word kEchoEnd = 0xFDFF;
+constexpr Word kOamStart = 0xFE00;
+constexpr Word kOamEnd = 0xFE9F;
+constexpr Word kIoStart = 0xFF00;
+constexpr Word kIoEnd = 0xFF7F;
+constexpr Word kHramStart = 0xFF80;
+constexpr Word kHramEnd = 0xFFFE;
+
+constexpr Word kJoypadRegister = 0xFF00;
+constexpr Word kSerialDataRegister = 0xFF01;
+constexpr Word kSerialControlRegister = 0xFF02;
+constexpr Word kDividerRegister = 0xFF04;
+constexpr Word kTimerRegisterEnd = 0xFF07;
+constexpr Word kInterruptFlagsRegister = 0xFF0F;
+constexpr Word kPpuRegisterStart = 0xFF40;
+constexpr Word kPpuRegisterEnd = 0xFF4B;
+constexpr Word kDmaRegister = 0xFF46;
+
+} // namespace
+
 Bus::Bus(Cartridge cartridge)
     : cartridge_(std::move(cartridge)),
       ppu_(*this),
       timer_(),
       joypad_()
 {
-    io_.fill(0xFF);
-    timer_.on_interrupt = [this]() { RequestInterrupt(Interrupt::Timer); };
-    joypad_.on_interrupt = [this]() { RequestInterrupt(Interrupt::Joypad); };
+    serial_output_.reserve(256);
+    timer_.on_interrupt = [this]() noexcept { RequestInterrupt(Interrupt::Timer); };
+    joypad_.on_interrupt = [this]() noexcept { RequestInterrupt(Interrupt::Joypad); };
+    Reset();
 }
 
-Byte Bus::Read(Word address)
+void Bus::Reset() noexcept
 {
-    if (address < 0x8000)
+    vram_.fill(0);
+    wram_.fill(0);
+    oam_.fill(0);
+    hram_.fill(0);
+    io_.fill(0xFF);
+    interrupt_enable_ = 0;
+    interrupt_flags_ = 0;
+    serial_data_ = 0;
+    serial_control_ = 0;
+    dma_register_ = 0;
+    serial_output_.clear();
+    ppu_.Reset();
+    timer_.Reset();
+    joypad_.Reset();
+}
+
+Byte Bus::Read(Word address) noexcept
+{
+    if (address <= kRomWindowEnd) [[likely]]
     {
         return cartridge_.Read(address);
     }
-    if (address < 0xA000)
+    if (address <= kVramEnd)
     {
-        return vram_[address - 0x8000];
+        return vram_[address - kVramStart];
     }
-    if (address < 0xC000)
+    if (address <= kCartRamEnd)
     {
         return cartridge_.ReadRam(address);
     }
-    if (address < 0xE000)
+    if (address <= kWramEnd)
     {
-        return wram_[address - 0xC000];
+        return wram_[address - kWramStart];
     }
-    if (address < 0xFE00)
+    if (address <= kEchoEnd)
     {
-        return wram_[(address - 0xE000) & 0x1FFF];
+        return wram_[(address - kEchoStart) & 0x1FFF];
     }
-    if (address < 0xFEA0)
+    if (address <= kOamEnd)
     {
-        return oam_[address - 0xFE00];
+        return oam_[address - kOamStart];
     }
-    if (address < 0xFF00)
+    if (address < kIoStart)
     {
         return 0x00;
     }
-    if (address < 0xFF80)
+    if (address <= kIoEnd)
     {
         return ReadIo(address);
     }
-    if (address < 0xFFFF)
+    if (address <= kHramEnd)
     {
-        return hram_[address - 0xFF80];
+        return hram_[address - kHramStart];
     }
     return interrupt_enable_;
 }
 
-void Bus::Write(Word address, Byte value)
+void Bus::Write(Word address, Byte value) noexcept
 {
-    if (address < 0x8000)
+    if (address <= kRomWindowEnd) [[likely]]
     {
         cartridge_.Write(address, value);
         return;
     }
-    if (address < 0xA000)
+    if (address <= kVramEnd)
     {
-        vram_[address - 0x8000] = value;
+        vram_[address - kVramStart] = value;
         return;
     }
-    if (address < 0xC000)
+    if (address <= kCartRamEnd)
     {
         cartridge_.WriteRam(address, value);
         return;
     }
-    if (address < 0xE000)
+    if (address <= kWramEnd)
     {
-        wram_[address - 0xC000] = value;
+        wram_[address - kWramStart] = value;
         return;
     }
-    if (address < 0xFE00)
+    if (address <= kEchoEnd)
     {
-        wram_[(address - 0xE000) & 0x1FFF] = value;
+        wram_[(address - kEchoStart) & 0x1FFF] = value;
         return;
     }
-    if (address < 0xFEA0)
+    if (address <= kOamEnd)
     {
-        oam_[address - 0xFE00] = value;
+        oam_[address - kOamStart] = value;
         return;
     }
-    if (address < 0xFF00)
+    if (address < kIoStart)
     {
         return;
     }
-    if (address < 0xFF80)
+    if (address <= kIoEnd)
     {
         WriteIo(address, value);
         return;
     }
-    if (address < 0xFFFF)
+    if (address <= kHramEnd)
     {
-        hram_[address - 0xFF80] = value;
+        hram_[address - kHramStart] = value;
         return;
     }
     interrupt_enable_ = value;
 }
 
-Byte Bus::ReadVram(Word address)
+Byte Bus::ReadVram(Word address) noexcept
 {
     return vram_[address & 0x1FFF];
 }
 
-Byte Bus::ReadOam(Word address)
+Byte Bus::ReadOam(Word address) noexcept
 {
     return oam_[address & 0x9F];
 }
 
-void Bus::RequestInterrupt(Interrupt interrupt)
+void Bus::RequestInterrupt(Interrupt interrupt) noexcept
 {
     interrupt_flags_ |= InterruptMask(interrupt);
 }
 
-void Bus::Tick(unsigned cycles)
+void Bus::Tick(unsigned cycles) noexcept
 {
     timer_.Tick(cycles);
     ppu_.Tick(cycles);
 }
 
-Byte Bus::ReadIo(Word address)
+Byte Bus::ReadIo(Word address) noexcept
 {
     switch (address)
     {
-    case 0xFF00:
+    case kJoypadRegister:
         return joypad_.Read();
-    case 0xFF01:
+    case kSerialDataRegister:
         return serial_data_;
-    case 0xFF02:
+    case kSerialControlRegister:
         return serial_control_;
-    case 0xFF04:
+    case kDividerRegister:
     case 0xFF05:
     case 0xFF06:
-    case 0xFF07:
+    case kTimerRegisterEnd:
         return timer_.Read(address);
-    case 0xFF0F:
+    case kInterruptFlagsRegister:
         return static_cast<Byte>(interrupt_flags_ | 0xE0);
-    case 0xFF46:
+    case kDmaRegister:
         return dma_register_;
     default:
         break;
     }
 
-    if (address >= 0xFF40 && address <= 0xFF4B)
+    if (address >= kPpuRegisterStart && address <= kPpuRegisterEnd)
     {
         return ppu_.ReadRegister(address);
     }
-    return io_[address - 0xFF00];
+    return io_[address - kIoStart];
 }
 
-void Bus::WriteIo(Word address, Byte value)
+void Bus::WriteIo(Word address, Byte value) noexcept
 {
     switch (address)
     {
-    case 0xFF00:
+    case kJoypadRegister:
         joypad_.Write(value);
         return;
-    case 0xFF01:
+    case kSerialDataRegister:
         serial_data_ = value;
         return;
-    case 0xFF02:
+    case kSerialControlRegister:
         serial_control_ = value;
         if ((value & 0x81) == 0x81)
         {
             serial_output_.push_back(static_cast<char>(serial_data_));
             serial_data_ = 0xFF;
-            serial_control_ = static_cast<Byte>(value & ~0x80);
+            serial_control_ = static_cast<Byte>(value & static_cast<Byte>(~0x80u));
             RequestInterrupt(Interrupt::Serial);
         }
         return;
-    case 0xFF04:
+    case kDividerRegister:
     case 0xFF05:
     case 0xFF06:
-    case 0xFF07:
+    case kTimerRegisterEnd:
         timer_.Write(address, value);
         return;
-    case 0xFF0F:
+    case kInterruptFlagsRegister:
         interrupt_flags_ = static_cast<Byte>(value & 0x1F);
         return;
-    case 0xFF46:
+    case kDmaRegister:
         StartDma(value);
         return;
     default:
         break;
     }
 
-    if (address >= 0xFF40 && address <= 0xFF4B)
+    if (address >= kPpuRegisterStart && address <= kPpuRegisterEnd)
     {
         ppu_.WriteRegister(address, value);
         return;
     }
-    io_[address - 0xFF00] = value;
+    io_[address - kIoStart] = value;
 }
 
-void Bus::StartDma(Byte value)
+void Bus::StartDma(Byte value) noexcept
 {
     dma_register_ = value;
     const Word source = static_cast<Word>(value) << 8;
-    for (Word i = 0; i < 0xA0; ++i)
+    for (Word i = 0; i < oam_.size(); ++i)
     {
         oam_[i] = Read(static_cast<Word>(source + i));
     }

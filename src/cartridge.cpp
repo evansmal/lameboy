@@ -1,11 +1,281 @@
 #include "cartridge.hpp"
 
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <exception>
+#include <expected>
+#include <format>
 #include <fstream>
-#include <sstream>
-#include <stdexcept>
+#include <iterator>
+#include <ranges>
+#include <span>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
 
-// TEMPORARY STUB - replaced by implementation.
-Cartridge Cartridge::FromBytes(std::vector<Byte> rom)
+namespace
+{
+constexpr std::size_t kRomBankSize = 0x4000;
+constexpr std::size_t kRamBankSize = 0x2000;
+constexpr std::size_t kHeaderMinSize = 0x0150; // Through 0x014F inclusive.
+
+constexpr std::size_t kTitleOffset = 0x0134;
+constexpr std::size_t kTitleLength = 16;
+constexpr std::size_t kHeaderChecksumStart = 0x0134;
+constexpr std::size_t kHeaderChecksumLength = 0x019; // 0x0134..0x014C.
+constexpr std::size_t kCartridgeTypeOffset = 0x0147;
+constexpr std::size_t kRomSizeCodeOffset = 0x0148;
+constexpr std::size_t kRamSizeCodeOffset = 0x0149;
+constexpr std::size_t kHeaderChecksumByteOffset = 0x014D;
+
+constexpr std::size_t kStandardRomBanks = 2; // Code 0 => 32 KiB.
+constexpr unsigned int kMaxRomSizeCodeShift = 8;
+constexpr Byte kPaddingByte = 0xFF;
+
+constexpr Word kRomWindowEnd = 0x7FFF;
+constexpr Word kRomBankSwitchStart = 0x4000;
+constexpr Word kRamWindowStart = 0xA000;
+constexpr Word kRamWindowEnd = 0xBFFF;
+constexpr Word kMbcEnableEnd = 0x1FFF;
+constexpr Word kMbc1RomBankEnd = 0x3FFF;
+constexpr Word kMbc1BankHighEnd = 0x5FFF;
+constexpr Word kMbc5RomBankLowEnd = 0x2FFF;
+constexpr Word kMbc5RomBankHighEnd = 0x3FFF;
+constexpr Word kMbc5RamBankEnd = 0x5FFF;
+
+constexpr Byte kRamEnableNibble = 0x0A;
+constexpr Byte kRamEnableMask = 0x0F;
+constexpr Byte kMbc3RamBankMax = 0x03;
+constexpr Byte kMbc3RtcSelectMin = 0x08;
+constexpr Byte kMbc3RtcSelectMax = 0x0C;
+
+constexpr std::array<std::size_t, 6> kRamSizesByCode = {
+    0, 2 * 1024, 8 * 1024, 32 * 1024, 128 * 1024, 64 * 1024};
+
+struct TypeNameEntry
+{
+    CartridgeType type;
+    std::string_view name;
+};
+
+constexpr std::array kTypeNames = {
+    TypeNameEntry{CartridgeType::RomOnly, "ROM ONLY"},
+    TypeNameEntry{CartridgeType::Mbc1, "MBC1"},
+    TypeNameEntry{CartridgeType::Mbc1Ram, "MBC1+RAM"},
+    TypeNameEntry{CartridgeType::Mbc1RamBattery, "MBC1+RAM+BATTERY"},
+    TypeNameEntry{CartridgeType::Mbc2, "MBC2"},
+    TypeNameEntry{CartridgeType::Mbc2Battery, "MBC2+BATTERY"},
+    TypeNameEntry{CartridgeType::RomRam, "ROM+RAM"},
+    TypeNameEntry{CartridgeType::RomRamBattery, "ROM+RAM+BATTERY"},
+    TypeNameEntry{CartridgeType::Mmm01, "MMM01"},
+    TypeNameEntry{CartridgeType::Mmm01Ram, "MMM01+RAM"},
+    TypeNameEntry{CartridgeType::Mmm01RamBattery, "MMM01+RAM+BATTERY"},
+    TypeNameEntry{CartridgeType::Mbc3TimerBattery, "MBC3+TIMER+BATTERY"},
+    TypeNameEntry{CartridgeType::Mbc3TimerRamBattery, "MBC3+TIMER+RAM+BATTERY"},
+    TypeNameEntry{CartridgeType::Mbc3, "MBC3"},
+    TypeNameEntry{CartridgeType::Mbc3Ram, "MBC3+RAM"},
+    TypeNameEntry{CartridgeType::Mbc3RamBattery, "MBC3+RAM+BATTERY"},
+    TypeNameEntry{CartridgeType::Mbc5, "MBC5"},
+    TypeNameEntry{CartridgeType::Mbc5Ram, "MBC5+RAM"},
+    TypeNameEntry{CartridgeType::Mbc5RamBattery, "MBC5+RAM+BATTERY"},
+    TypeNameEntry{CartridgeType::Mbc5Rumble, "MBC5+RUMBLE"},
+    TypeNameEntry{CartridgeType::Mbc5RumbleRam, "MBC5+RUMBLE+RAM"},
+    TypeNameEntry{CartridgeType::Mbc5RumbleRamBattery, "MBC5+RUMBLE+RAM+BATTERY"},
+    TypeNameEntry{CartridgeType::Mbc6, "MBC6"},
+    TypeNameEntry{CartridgeType::Mbc7SensorRumbleRamBattery,
+                  "MBC7+SENSOR+RUMBLE+RAM+BATTERY"},
+    TypeNameEntry{CartridgeType::PocketCamera, "POCKET CAMERA"},
+    TypeNameEntry{CartridgeType::BandaiTama5, "BANDAI TAMA5"},
+    TypeNameEntry{CartridgeType::HuC3, "HuC3"},
+    TypeNameEntry{CartridgeType::HuC1RamBattery, "HuC1+RAM+BATTERY"},
+};
+
+constexpr std::array kMbc1Types = {
+    CartridgeType::Mbc1,
+    CartridgeType::Mbc1Ram,
+    CartridgeType::Mbc1RamBattery,
+};
+
+constexpr std::array kMbc3Types = {
+    CartridgeType::Mbc3TimerBattery,
+    CartridgeType::Mbc3TimerRamBattery,
+    CartridgeType::Mbc3,
+    CartridgeType::Mbc3Ram,
+    CartridgeType::Mbc3RamBattery,
+};
+
+constexpr std::array kMbc5Types = {
+    CartridgeType::Mbc5,
+    CartridgeType::Mbc5Ram,
+    CartridgeType::Mbc5RamBattery,
+    CartridgeType::Mbc5Rumble,
+    CartridgeType::Mbc5RumbleRam,
+    CartridgeType::Mbc5RumbleRamBattery,
+};
+
+constexpr std::array kRamCapableTypes = {
+    CartridgeType::RomRam,
+    CartridgeType::RomRamBattery,
+    CartridgeType::Mbc1Ram,
+    CartridgeType::Mbc1RamBattery,
+    CartridgeType::Mmm01Ram,
+    CartridgeType::Mmm01RamBattery,
+    CartridgeType::Mbc3TimerRamBattery,
+    CartridgeType::Mbc3Ram,
+    CartridgeType::Mbc3RamBattery,
+    CartridgeType::Mbc5Ram,
+    CartridgeType::Mbc5RamBattery,
+    CartridgeType::Mbc5RumbleRam,
+    CartridgeType::Mbc5RumbleRamBattery,
+    CartridgeType::Mbc7SensorRumbleRamBattery,
+    CartridgeType::PocketCamera,
+    CartridgeType::HuC1RamBattery,
+};
+
+constexpr bool ContainsType(const auto &types, CartridgeType type) noexcept
+{
+    for (const CartridgeType candidate : types)
+    {
+        if (candidate == type)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+constexpr bool IsMbc1Type(CartridgeType type) noexcept
+{
+    return ContainsType(kMbc1Types, type);
+}
+
+constexpr bool IsMbc3Type(CartridgeType type) noexcept
+{
+    return ContainsType(kMbc3Types, type);
+}
+
+constexpr bool IsMbc5Type(CartridgeType type) noexcept
+{
+    return ContainsType(kMbc5Types, type);
+}
+
+constexpr bool TypeSupportsRam(CartridgeType type) noexcept
+{
+    return ContainsType(kRamCapableTypes, type);
+}
+
+constexpr std::string_view TypeName(CartridgeType type) noexcept
+{
+    for (const auto &entry : kTypeNames)
+    {
+        if (entry.type == type)
+        {
+            return entry.name;
+        }
+    }
+    return "UNKNOWN";
+}
+
+constexpr std::size_t RamSizeForCode(Byte code) noexcept
+{
+    const auto index = static_cast<std::size_t>(code);
+    return index < kRamSizesByCode.size() ? kRamSizesByCode[index] : 0;
+}
+
+constexpr std::size_t MaskBank(std::size_t bank, std::size_t bankCount) noexcept
+{
+    if (bankCount == 0)
+    {
+        return 0;
+    }
+    if ((bankCount & (bankCount - 1)) == 0)
+    {
+        return bank & (bankCount - 1);
+    }
+    return bank % bankCount;
+}
+
+constexpr Byte ComputeHeaderChecksum(std::span<const Byte> rom) noexcept
+{
+    if (rom.size() < kHeaderChecksumStart + kHeaderChecksumLength)
+    {
+        return 0;
+    }
+
+    Byte checksum = 0;
+    for (const Byte value :
+         rom.subspan(kHeaderChecksumStart, kHeaderChecksumLength))
+    {
+        checksum = static_cast<Byte>(checksum - value - 1);
+    }
+    return checksum;
+}
+
+std::string SanitizeTitle(const std::string &title)
+{
+    std::string safeTitle;
+    safeTitle.reserve(title.size());
+    for (const char ch : title)
+    {
+        const auto byte = static_cast<unsigned char>(ch);
+        safeTitle.push_back(byte >= 0x20u && byte < 0x7Fu ? ch : '?');
+    }
+    if (safeTitle.empty())
+    {
+        safeTitle = "(none)";
+    }
+    return safeTitle;
+}
+} // namespace
+
+std::expected<Cartridge, std::string> Cartridge::Load(std::string_view filepath) noexcept
+{
+    try
+    {
+        std::ifstream file{std::string{filepath}, std::ios::binary};
+        if (!file)
+        {
+            return std::unexpected(std::format("Could not open ROM: {}", filepath));
+        }
+
+        std::vector<Byte> rom{std::istreambuf_iterator<char>(file),
+                              std::istreambuf_iterator<char>()};
+        if (file.bad())
+        {
+            return std::unexpected(std::format("Could not read ROM: {}", filepath));
+        }
+        if (rom.empty())
+        {
+            return std::unexpected(std::format("ROM file is empty: {}", filepath));
+        }
+        return FromBytes(std::move(rom));
+    }
+    catch (const std::exception &error)
+    {
+        return std::unexpected(
+            std::format("Failed to load ROM {}: {}", filepath, error.what()));
+    }
+    catch (...)
+    {
+        return std::unexpected(
+            std::format("Failed to load ROM {}: unknown error", filepath));
+    }
+}
+
+std::expected<Cartridge, std::string> Cartridge::FromBytes(std::vector<Byte> rom)
+{
+    if (rom.size() < kHeaderMinSize)
+    {
+        return std::unexpected(std::format(
+            "ROM is too small: {} bytes (need at least {} bytes for the header)",
+            rom.size(), kHeaderMinSize));
+    }
+    return FromRom(std::move(rom));
+}
+
+Cartridge Cartridge::FromRom(std::vector<Byte> rom)
 {
     Cartridge cartridge;
     cartridge.rom_ = std::move(rom);
@@ -13,38 +283,466 @@ Cartridge Cartridge::FromBytes(std::vector<Byte> rom)
     return cartridge;
 }
 
-Cartridge Cartridge::Load(const std::string &filepath)
+void Cartridge::Initialize()
 {
-    std::ifstream file(filepath, std::ifstream::binary);
-    if (!file)
+    // Reset banking state.
+    ram_enabled_ = false;
+    rom_bank_low_ = 1;
+    bank_high_ = 0;
+    mode_ = 0;
+
+    mbc3_rom_bank_ = 1;
+    mbc3_ram_rtc_select_ = 0;
+    rtc_latch_armed_ = false;
+    std::ranges::fill(rtc_regs_, Byte{0});
+    std::ranges::fill(rtc_latched_, Byte{0});
+
+    mbc5_rom_bank_ = 0;
+    mbc5_ram_bank_ = 0;
+
+    const std::span<const Byte> romView{rom_};
+
+    // Title: 16 bytes at 0x0134-0x0143, trailing NUL and spaces trimmed.
+    const auto titleField = romView.subspan(kTitleOffset, kTitleLength);
+    title_.resize(kTitleLength);
+    std::ranges::transform(titleField, title_.begin(), [](Byte value) noexcept {
+        return static_cast<char>(value);
+    });
+    while (!title_.empty() && (title_.back() == '\0' || title_.back() == ' '))
     {
-        throw std::runtime_error("Could not open ROM: " + filepath);
+        title_.pop_back();
     }
-    std::vector<Byte> rom{std::istreambuf_iterator<char>(file), {}};
-    return FromBytes(std::move(rom));
+
+    type_ = static_cast<CartridgeType>(romView[kCartridgeTypeOffset]);
+    const Byte romSizeCode = romView[kRomSizeCodeOffset];
+    const Byte ramSizeCode = romView[kRamSizeCodeOffset];
+
+    // Header checksum over 0x0134-0x014C.
+    checksum_.computed = ComputeHeaderChecksum(romView);
+    checksum_.actual = romView[kHeaderChecksumByteOffset];
+
+    // Normalize ROM to a multiple of 16 KiB, padding with 0xFF.
+    std::size_t paddedSize = rom_.size();
+    if (paddedSize % kRomBankSize != 0)
+    {
+        paddedSize += kRomBankSize - (paddedSize % kRomBankSize);
+    }
+
+    const std::size_t declaredBanks =
+        romSizeCode == 0
+            ? kStandardRomBanks
+            : std::size_t{2}
+                  << std::min<unsigned int>(
+                         static_cast<unsigned int>(romSizeCode),
+                         kMaxRomSizeCodeShift);
+    const std::size_t declaredSize = declaredBanks * kRomBankSize;
+    const std::size_t finalSize = std::max(paddedSize, declaredSize);
+    if (finalSize > rom_.size())
+    {
+        const std::size_t oldSize = rom_.size();
+        rom_.resize(finalSize);
+        std::ranges::fill(std::span<Byte>{rom_}.subspan(oldSize), kPaddingByte);
+    }
+
+    const std::size_t ramSize = RamSizeForCode(ramSizeCode);
+    ram_.assign(ramSize, Byte{0});
 }
 
-Cartridge Cartridge::FromRom(std::vector<Byte> rom)
+void Cartridge::AdvanceRtc() noexcept
 {
-    return FromBytes(std::move(rom));
+    // Simplified, deterministic RTC: one elapsed second is simulated per
+    // completed latch sequence. It is not tied to wall-clock time and no
+    // battery-backed RTC persistence is modeled.
+    Byte &seconds = rtc_regs_[0];
+    Byte &minutes = rtc_regs_[1];
+    Byte &hours = rtc_regs_[2];
+    Byte &dayLow = rtc_regs_[3];
+    Byte &dayHigh = rtc_regs_[4];
+
+    if (seconds < 59)
+    {
+        ++seconds;
+        return;
+    }
+    seconds = 0;
+
+    if (minutes < 59)
+    {
+        ++minutes;
+        return;
+    }
+    minutes = 0;
+
+    if (hours < 23)
+    {
+        ++hours;
+        return;
+    }
+    hours = 0;
+
+    unsigned int day = ((static_cast<unsigned int>(dayHigh) & 0x01u) << 8) |
+                       static_cast<unsigned int>(dayLow);
+    day = (day + 1u) & 0x1FFu;
+    dayLow = static_cast<Byte>(day & 0xFFu);
+    dayHigh = static_cast<Byte>((static_cast<unsigned int>(dayHigh) & 0xFEu) |
+                                ((day >> 8) & 0x01u));
 }
 
-void Cartridge::Initialize() {}
-
-std::size_t Cartridge::RomBankCount() const { return 1; }
-bool Cartridge::HasRam() const { return false; }
-
-Byte Cartridge::Read(Word address)
+std::size_t Cartridge::RomBankCount() const noexcept
 {
+    if (rom_.empty())
+    {
+        return 0;
+    }
+    if (rom_.size() < kRomBankSize)
+    {
+        return 1;
+    }
+    return rom_.size() / kRomBankSize;
+}
+
+bool Cartridge::HasRam() const noexcept
+{
+    return !ram_.empty() && TypeSupportsRam(type_);
+}
+
+std::size_t Cartridge::MapRamOffset(Word address) const noexcept
+{
+    if (ram_.empty())
+    {
+        return ram_.size();
+    }
+
+    const std::size_t addressInBank =
+        static_cast<std::size_t>(address - kRamWindowStart);
+    if (ram_.size() < kRamBankSize)
+    {
+        // Small (e.g. 2 KiB) RAM: mirror across the 8 KiB window.
+        return addressInBank % ram_.size();
+    }
+
+    const std::size_t bankCount = ram_.size() / kRamBankSize;
+    std::size_t bank = 0;
+    if (IsMbc1Type(type_))
+    {
+        if ((mode_ & 0x01) != 0)
+        {
+            bank = static_cast<std::size_t>(bank_high_ & 0x03);
+        }
+    }
+    else if (IsMbc3Type(type_))
+    {
+        if (mbc3_ram_rtc_select_ <= kMbc3RamBankMax)
+        {
+            bank = static_cast<std::size_t>(mbc3_ram_rtc_select_);
+        }
+    }
+    else if (IsMbc5Type(type_))
+    {
+        bank = static_cast<std::size_t>(mbc5_ram_bank_ & 0x0F);
+    }
+    bank %= bankCount;
+    return bank * kRamBankSize + addressInBank;
+}
+
+Byte Cartridge::Read(Word address) noexcept
+{
+    if (rom_.empty() || address > kRomWindowEnd)
+    {
+        return 0xFF;
+    }
+
+    if (IsMbc1Type(type_))
+    {
+        const std::size_t bankCount = RomBankCount();
+        std::size_t bank = 0;
+        std::size_t offsetInBank = 0;
+
+        if (address < kRomBankSwitchStart)
+        {
+            offsetInBank = address;
+            if ((mode_ & 0x01) != 0)
+            {
+                // Mode 1 maps the high bank bits into the fixed lower window.
+                bank = (static_cast<std::size_t>(bank_high_ & 0x03) << 5) % bankCount;
+            }
+        }
+        else
+        {
+            offsetInBank = address - kRomBankSwitchStart;
+            bank = (static_cast<std::size_t>(bank_high_ & 0x03) << 5) |
+                   static_cast<std::size_t>(rom_bank_low_ & 0x1F);
+            if ((bank & 0x1F) == 0)
+            {
+                ++bank;
+            }
+            if (bankCount > 0)
+            {
+                bank %= bankCount;
+                if (bank == 0 && bankCount > 1)
+                {
+                    bank = 1;
+                }
+            }
+        }
+
+        const std::size_t offset = bank * kRomBankSize + offsetInBank;
+        return offset < rom_.size() ? rom_[offset] : 0xFF;
+    }
+
+    if (IsMbc3Type(type_))
+    {
+        const std::size_t bankCount = RomBankCount();
+        if (address < kRomBankSwitchStart)
+        {
+            return static_cast<std::size_t>(address) < rom_.size()
+                       ? rom_[address]
+                       : 0xFF;
+        }
+        std::size_t bank = static_cast<std::size_t>(mbc3_rom_bank_ & 0x7F);
+        if (bank == 0)
+        {
+            bank = 1;
+        }
+        bank = MaskBank(bank, bankCount);
+        if (bank == 0 && bankCount > 1)
+        {
+            bank = 1;
+        }
+        const std::size_t offset =
+            bank * kRomBankSize + static_cast<std::size_t>(address - kRomBankSwitchStart);
+        return offset < rom_.size() ? rom_[offset] : 0xFF;
+    }
+
+    if (IsMbc5Type(type_))
+    {
+        const std::size_t bankCount = RomBankCount();
+        if (address < kRomBankSwitchStart)
+        {
+            return static_cast<std::size_t>(address) < rom_.size()
+                       ? rom_[address]
+                       : 0xFF;
+        }
+        // MBC5 allows bank 0 in the switchable window and supports 9-bit
+        // bank numbers.
+        const std::size_t bank =
+            MaskBank(static_cast<std::size_t>(mbc5_rom_bank_ & 0x1FF), bankCount);
+        const std::size_t offset =
+            bank * kRomBankSize + static_cast<std::size_t>(address - kRomBankSwitchStart);
+        return offset < rom_.size() ? rom_[offset] : 0xFF;
+    }
+
+    // ROM-only (0x00, 0x08, 0x09) direct mapping.
+    // Remaining unsupported types (MBC2/MMM01/MBC6/MBC7/HuC etc.) use the same
+    // safe no-banking fallback: only the first 32 KiB window is linearly
+    // addressable, and MBC control writes are ignored. This never reads out
+    // of bounds.
     return address < rom_.size() ? rom_[address] : 0xFF;
 }
 
-void Cartridge::Write(Word, Byte) {}
+void Cartridge::Write(Word address, Byte value) noexcept
+{
+    if (address > kRomWindowEnd)
+    {
+        return;
+    }
 
-Byte Cartridge::ReadRam(Word) { return 0xFF; }
-void Cartridge::WriteRam(Word, Byte) {}
+    if (IsMbc1Type(type_))
+    {
+        if (address <= kMbcEnableEnd)
+        {
+            ram_enabled_ = (value & kRamEnableMask) == kRamEnableNibble;
+        }
+        else if (address <= kMbc1RomBankEnd)
+        {
+            rom_bank_low_ = static_cast<Byte>(value & 0x1F);
+        }
+        else if (address <= kMbc1BankHighEnd)
+        {
+            bank_high_ = static_cast<Byte>(value & 0x03);
+        }
+        else
+        {
+            mode_ = static_cast<Byte>(value & 0x01);
+        }
+        return;
+    }
+
+    if (IsMbc3Type(type_))
+    {
+        if (address <= kMbcEnableEnd)
+        {
+            ram_enabled_ = (value & kRamEnableMask) == kRamEnableNibble;
+        }
+        else if (address <= kMbc1RomBankEnd)
+        {
+            mbc3_rom_bank_ = static_cast<Byte>(value & 0x7F);
+        }
+        else if (address <= kMbc1BankHighEnd)
+        {
+            // 0x00-0x03 select an RAM bank; 0x08-0x0C select an RTC register.
+            // Any other value is ignored, preserving the current selection.
+            if (value <= kMbc3RamBankMax ||
+                (value >= kMbc3RtcSelectMin && value <= kMbc3RtcSelectMax))
+            {
+                mbc3_ram_rtc_select_ = value;
+            }
+        }
+        else
+        {
+            // RTC latch sequence: write 0x00 followed by 0x01.
+            if (value == 0x00)
+            {
+                rtc_latch_armed_ = true;
+            }
+            else if (value == 0x01)
+            {
+                if (rtc_latch_armed_)
+                {
+                    AdvanceRtc();
+                    rtc_latched_ = rtc_regs_;
+                }
+                rtc_latch_armed_ = false;
+            }
+            else
+            {
+                rtc_latch_armed_ = false;
+            }
+        }
+        return;
+    }
+
+    if (IsMbc5Type(type_))
+    {
+        if (address <= kMbcEnableEnd)
+        {
+            ram_enabled_ = (value & kRamEnableMask) == kRamEnableNibble;
+        }
+        else if (address <= kMbc5RomBankLowEnd)
+        {
+            mbc5_rom_bank_ = static_cast<Word>((mbc5_rom_bank_ & 0x100u) | value);
+        }
+        else if (address <= kMbc5RomBankHighEnd)
+        {
+            mbc5_rom_bank_ = static_cast<Word>(
+                (mbc5_rom_bank_ & 0x0FFu) | ((value & 0x01u) != 0 ? 0x100u : 0u));
+        }
+        else if (address <= kMbc5RamBankEnd)
+        {
+            mbc5_ram_bank_ = static_cast<Byte>(value & 0x0F);
+        }
+        // 0x6000-0x7FFF is unused on MBC5.
+        return;
+    }
+    // ROM-only and fallback types ignore writes to the ROM window.
+}
+
+Byte Cartridge::ReadRam(Word address) noexcept
+{
+    if (address < kRamWindowStart || address > kRamWindowEnd)
+    {
+        return 0xFF;
+    }
+
+    if (IsMbc3Type(type_))
+    {
+        if (!ram_enabled_)
+        {
+            return 0xFF;
+        }
+        const Byte select = mbc3_ram_rtc_select_;
+        if (select >= kMbc3RtcSelectMin && select <= kMbc3RtcSelectMax)
+        {
+            return rtc_latched_[static_cast<std::size_t>(select - kMbc3RtcSelectMin)];
+        }
+        if (select > kMbc3RamBankMax || !HasRam())
+        {
+            return 0xFF;
+        }
+        const std::size_t offset = MapRamOffset(address);
+        return offset < ram_.size() ? ram_[offset] : 0xFF;
+    }
+
+    if (!HasRam())
+    {
+        return 0xFF;
+    }
+    if ((IsMbc1Type(type_) || IsMbc5Type(type_)) && !ram_enabled_)
+    {
+        return 0xFF;
+    }
+
+    const std::size_t offset = MapRamOffset(address);
+    return offset < ram_.size() ? ram_[offset] : 0xFF;
+}
+
+void Cartridge::WriteRam(Word address, Byte value) noexcept
+{
+    if (address < kRamWindowStart || address > kRamWindowEnd)
+    {
+        return;
+    }
+
+    if (IsMbc3Type(type_))
+    {
+        if (!ram_enabled_)
+        {
+            return;
+        }
+        const Byte select = mbc3_ram_rtc_select_;
+        if (select >= kMbc3RtcSelectMin && select <= kMbc3RtcSelectMax)
+        {
+            const std::size_t index =
+                static_cast<std::size_t>(select - kMbc3RtcSelectMin);
+            // Simplified RTC: writes update both live and latched registers so
+            // they are immediately observable without requiring a latch.
+            rtc_regs_[index] = value;
+            rtc_latched_[index] = value;
+            return;
+        }
+        if (select > kMbc3RamBankMax || !HasRam())
+        {
+            return;
+        }
+        const std::size_t offset = MapRamOffset(address);
+        if (offset < ram_.size())
+        {
+            ram_[offset] = value;
+        }
+        return;
+    }
+
+    if (!HasRam())
+    {
+        return;
+    }
+    if ((IsMbc1Type(type_) || IsMbc5Type(type_)) && !ram_enabled_)
+    {
+        return;
+    }
+
+    const std::size_t offset = MapRamOffset(address);
+    if (offset < ram_.size())
+    {
+        ram_[offset] = value;
+    }
+}
 
 std::string Cartridge::GetInfo() const
 {
-    return "Cartridge info unavailable (stub)";
+    const std::size_t ramBanks =
+        ram_.empty() ? 0 : (ram_.size() + kRamBankSize - 1) / kRamBankSize;
+    const auto typeByte = std::to_underlying(type_);
+    const auto computed = static_cast<unsigned int>(checksum_.computed);
+    const auto actual = static_cast<unsigned int>(checksum_.actual);
+
+    return std::format(
+        "Title: {}\n"
+        "Type: {} (0x{:02X})\n"
+        "Checksum: computed=0x{:02X} actual=0x{:02X} ({})\n"
+        "ROM size: {} bytes ({} banks)\n"
+        "RAM size: {} bytes ({} banks)\n",
+        SanitizeTitle(title_), TypeName(type_), typeByte, computed, actual,
+        checksum_.Passed() ? "PASS" : "FAIL", rom_.size(), RomBankCount(),
+        ram_.size(), ramBanks);
 }

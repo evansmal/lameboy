@@ -1,26 +1,28 @@
 #pragma once
 
 #include <array>
-#include <iostream>
-#include <sstream>
-#include <iomanip>
+#include <concepts>
+#include <cstddef>
+#include <format>
+#include <print>
+#include <string>
+#include <type_traits>
 
 #include "types.hpp"
 
-template <size_t N>
-void PrintBuffer(std::array<Byte, N> &buffer)
+template <std::integral T>
+[[nodiscard]] std::string ToHex(T value)
 {
-    for (const auto &b : buffer)
-    {
-        std::cout << std::hex << int(b) << " ";
-    }
-    std::cout << std::endl;
+    using Unsigned = std::make_unsigned_t<T>;
+    return std::format("0x{:0{}x}", static_cast<Unsigned>(value), sizeof(T) * 2);
 }
 
-template <typename T>
-std::string ToHex(T value)
+template <std::size_t N>
+void PrintBuffer(const std::array<Byte, N> &buffer)
 {
-    std::stringstream stream;
-    stream << "0x" << std::setfill('0') << std::setw(sizeof(T) * 2) << std::hex << int(value);
-    return stream.str();
+    for (const Byte byte : buffer)
+    {
+        std::print("{} ", ToHex(byte));
+    }
+    std::print("\n");
 }

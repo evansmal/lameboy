@@ -1,7 +1,10 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
+#include <expected>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "types.hpp"
@@ -42,36 +45,40 @@ struct HeaderChecksum
 {
     Byte computed = 0;
     Byte actual = 0;
-    [[nodiscard]] bool Passed() const { return computed == actual; }
+    [[nodiscard]] constexpr bool Passed() const noexcept { return computed == actual; }
 };
 
 class Cartridge
 {
 public:
-    static Cartridge Load(const std::string &filepath);
-    static Cartridge FromBytes(std::vector<Byte> rom);
+    [[nodiscard]] static std::expected<Cartridge, std::string>
+    Load(std::string_view filepath) noexcept;
+    [[nodiscard]] static std::expected<Cartridge, std::string>
+    FromBytes(std::vector<Byte> rom);
 
     // CPU-visible ROM window: 0x0000-0x7FFF.
-    Byte Read(Word address);
-    void Write(Word address, Byte value);
+    [[nodiscard]] Byte Read(Word address) noexcept;
+    void Write(Word address, Byte value) noexcept;
 
     // CPU-visible cartridge RAM window: 0xA000-0xBFFF.
-    Byte ReadRam(Word address);
-    void WriteRam(Word address, Byte value);
+    [[nodiscard]] Byte ReadRam(Word address) noexcept;
+    void WriteRam(Word address, Byte value) noexcept;
 
-    [[nodiscard]] const std::string &Title() const { return title_; }
-    [[nodiscard]] CartridgeType Type() const { return type_; }
-    [[nodiscard]] std::size_t RomSize() const { return rom_.size(); }
-    [[nodiscard]] std::size_t RamSize() const { return ram_.size(); }
-    [[nodiscard]] const HeaderChecksum &Checksum() const { return checksum_; }
+    [[nodiscard]] const std::string &Title() const noexcept { return title_; }
+    [[nodiscard]] CartridgeType Type() const noexcept { return type_; }
+    [[nodiscard]] std::size_t RomSize() const noexcept { return rom_.size(); }
+    [[nodiscard]] std::size_t RamSize() const noexcept { return ram_.size(); }
+    [[nodiscard]] const HeaderChecksum &Checksum() const noexcept { return checksum_; }
     [[nodiscard]] std::string GetInfo() const;
 
 private:
     static Cartridge FromRom(std::vector<Byte> rom);
 
     void Initialize();
-    [[nodiscard]] std::size_t RomBankCount() const;
-    [[nodiscard]] bool HasRam() const;
+    void AdvanceRtc() noexcept;
+    [[nodiscard]] std::size_t RomBankCount() const noexcept;
+    [[nodiscard]] bool HasRam() const noexcept;
+    [[nodiscard]] std::size_t MapRamOffset(Word address) const noexcept;
 
     std::vector<Byte> rom_;
     std::vector<Byte> ram_;
@@ -84,4 +91,16 @@ private:
     Byte rom_bank_low_ = 1;
     Byte bank_high_ = 0;
     Byte mode_ = 0;
+
+    // MBC3 banking state and simplified RTC.
+    Byte mbc3_rom_bank_ = 1;
+    Byte mbc3_ram_rtc_select_ = 0;
+    bool rtc_latch_armed_ = false;
+    // Live and latched RTC registers: seconds, minutes, hours, day low, day high.
+    std::array<Byte, 5> rtc_regs_{};
+    std::array<Byte, 5> rtc_latched_{};
+
+    // MBC5 banking state.
+    Word mbc5_rom_bank_ = 0;
+    Byte mbc5_ram_bank_ = 0;
 };

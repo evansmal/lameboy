@@ -1,10 +1,14 @@
 #pragma once
 
 #include <cstdint>
+#include <utility>
 
-using Byte = uint8_t;
-using Word = uint16_t;
-using SByte = int8_t;
+using Byte = std::uint8_t;
+using Word = std::uint16_t;
+using SByte = std::int8_t;
+
+static_assert(sizeof(Byte) == 1);
+static_assert(sizeof(Word) == 2);
 
 enum class Interrupt : Byte
 {
@@ -15,7 +19,7 @@ enum class Interrupt : Byte
     Joypad = 4,
 };
 
-inline Byte InterruptMask(Interrupt interrupt)
+[[nodiscard]] constexpr Byte InterruptMask(Interrupt interrupt) noexcept
 {
-    return static_cast<Byte>(1u << static_cast<Byte>(interrupt));
+    return static_cast<Byte>(1u << std::to_underlying(interrupt));
 }

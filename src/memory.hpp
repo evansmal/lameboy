@@ -6,6 +6,6 @@ class Memory
 {
 public:
     virtual ~Memory() = default;
-    virtual Byte Read(Word address) = 0;
-    virtual void Write(Word address, Byte value) = 0;
+    virtual Byte Read(Word address) noexcept = 0;
+    virtual void Write(Word address, Byte value) noexcept = 0;
 };

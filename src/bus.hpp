@@ -10,37 +10,39 @@
 #include "timer.hpp"
 #include "types.hpp"
 
-class Bus : public Memory, public PpuMemory
+class Bus final : public Memory, public PpuMemory
 {
 public:
     explicit Bus(Cartridge cartridge);
 
+    void Reset() noexcept;
+
     // Memory interface used by CPU.
-    Byte Read(Word address) override;
-    void Write(Word address, Byte value) override;
+    Byte Read(Word address) noexcept override;
+    void Write(Word address, Byte value) noexcept override;
 
     // PpuMemory interface.
-    Byte ReadVram(Word address) override;
-    Byte ReadOam(Word address) override;
-    void RequestInterrupt(Interrupt interrupt) override;
+    Byte ReadVram(Word address) noexcept override;
+    Byte ReadOam(Word address) noexcept override;
+    void RequestInterrupt(Interrupt interrupt) noexcept override;
 
-    void Tick(unsigned cycles);
+    void Tick(unsigned cycles) noexcept;
 
-    [[nodiscard]] const Cartridge &GetCartridge() const { return cartridge_; }
-    [[nodiscard]] Cartridge &GetCartridge() { return cartridge_; }
-    [[nodiscard]] PPU &GetPPU() { return ppu_; }
-    [[nodiscard]] const PPU &GetPPU() const { return ppu_; }
-    [[nodiscard]] Timer &GetTimer() { return timer_; }
-    [[nodiscard]] Joypad &GetJoypad() { return joypad_; }
+    [[nodiscard]] const Cartridge &GetCartridge() const noexcept { return cartridge_; }
+    [[nodiscard]] Cartridge &GetCartridge() noexcept { return cartridge_; }
+    [[nodiscard]] PPU &GetPPU() noexcept { return ppu_; }
+    [[nodiscard]] const PPU &GetPPU() const noexcept { return ppu_; }
+    [[nodiscard]] Timer &GetTimer() noexcept { return timer_; }
+    [[nodiscard]] Joypad &GetJoypad() noexcept { return joypad_; }
 
     // Output captured from serial transfers (Blargg test ROMs etc.).
-    [[nodiscard]] const std::string &SerialOutput() const { return serial_output_; }
-    void ClearSerialOutput() { serial_output_.clear(); }
+    [[nodiscard]] const std::string &SerialOutput() const noexcept { return serial_output_; }
+    void ClearSerialOutput() noexcept { serial_output_.clear(); }
 
 private:
-    Byte ReadIo(Word address);
-    void WriteIo(Word address, Byte value);
-    void StartDma(Byte value);
+    Byte ReadIo(Word address) noexcept;
+    void WriteIo(Word address, Byte value) noexcept;
+    void StartDma(Byte value) noexcept;
 
     Cartridge cartridge_;
     PPU ppu_;
