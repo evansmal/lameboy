@@ -88,6 +88,9 @@ struct TimerState
     Byte tima = 0;
     Byte tma = 0;
     Byte tac = 0;
+    bool reload_pending = false;
+    Byte reload_delay = 0;
+    bool reload_cycle = false;
 };
 
 struct JoypadState
