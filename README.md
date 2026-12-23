@@ -77,8 +77,35 @@ half-block cells, so it needs a terminal of at least 160 columns by 73 rows.
 Zoom out or maximize the terminal window. If the window is too small it shows a
 message and resumes when the terminal is resized.
 
-Controls: arrow keys or WASD to move, `z`/`j` for A, `x`/`k` for B, Enter for
-Start, Backspace for Select, `q` or Ctrl-C to quit.
+Interactive controls (defaults):
+
+- Arrow keys or WASD: D-pad
+- `z`/`j`: A; `x`/`k`: B
+- Enter: Start; Backspace: Select
+- `p`: pause/resume; `r`: reset (reloads the ROM and starts fresh)
+- `q`: quit; Ctrl-C always exits
+
+Holding a key keeps the Game Boy button pressed while the terminal sends
+typematic repeat events; releasing it lets go after a short timeout (~220 ms).
+While paused the emulator stops advancing frames but keeps polling input,
+redrawing the last frame and showing `PAUSED` in the status line.
+
+Rebind controls with `--keymap SPEC`, a comma-separated list of `action=key`
+pairs. Actions are `up`, `down`, `left`, `right`, `a`, `b`, `start`, `select`,
+`pause`, `reset` and `quit`. Keys are single printable characters
+(case-insensitive) or the named keys `up`, `down`, `left`, `right` (arrow
+keys), `enter`, `space`, `backspace`, `tab` and `escape`. For example:
+
+```sh
+./build/lameboy roms/Tetris.gb --interactive \
+  --keymap "up=w,down=s,left=a,right=d,a=z,b=x,start=enter,select=backspace,quit=q"
+```
+
+Unspecified actions keep their defaults. Entries are applied left-to-right:
+each entry replaces all previous keys for its action, and if a key was already
+bound the later entry wins so one key never triggers two actions. Action and
+named-key names are case-insensitive. Invalid specs print an error and exit
+nonzero. Ctrl-C cannot be rebound and always exits.
 
 Run with a custom DMG boot ROM (must be exactly 256 bytes):
 
@@ -102,8 +129,9 @@ ctest --test-dir build --output-on-failure
 ```
 
 This runs unit tests for the CPU, cartridge (ROM-only, MBC1/MBC2/MBC3/MBC5),
-PPU, timer/joypad and boot ROM loading/execution, plus an integration test that
-boots Pokemon Blue and plays through Tetris from the title screen into gameplay.
+PPU, timer/joypad, boot ROM loading/execution and the keymap parser, plus an
+integration test that boots Pokemon Blue and plays through Tetris from the
+title screen into gameplay.
 
 ## Architecture
 
@@ -119,8 +147,9 @@ boots Pokemon Blue and plays through Tetris from the title screen into gameplay.
 - `src/timer.*`, `src/joypad.*` - timer and input peripherals.
 - `src/system.*` - wires CPU and bus together, selects pre-boot or post-boot
   start state, and runs whole frames.
-- `src/terminal.*` - ANSI half-block renderer and raw keyboard input for
-  `--interactive`.
+- `src/terminal.*` - ANSI half-block renderer and raw keyboard token polling
+  for `--interactive`.
+- `src/keymap.*` - configurable keymap parsing and key-to-action lookup.
 - `src/decoder.*`, `src/instructions.hpp` - generated opcode metadata used by
   `--trace`.
 

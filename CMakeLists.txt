@@ -21,8 +21,12 @@ add_library(liblameboy
 )
 target_include_directories(liblameboy PUBLIC src)
 
-add_executable(lameboy src/main.cpp src/terminal.cpp)
+add_executable(lameboy src/main.cpp src/terminal.cpp src/keymap.cpp)
 target_link_libraries(lameboy PRIVATE liblameboy)
+
+add_executable(test-keymap test/test_keymap.cpp src/keymap.cpp)
+target_include_directories(test-keymap PRIVATE src)
+add_test(NAME keymap COMMAND test-keymap)
 
 include(CTest)
 add_executable(test-cpu test/test_cpu.cpp)

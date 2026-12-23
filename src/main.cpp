@@ -9,6 +9,7 @@
 #include <format>
 #include <fstream>
 #include <iterator>
+#include <memory>
 #include <optional>
 #include <print>
 #include <stdexcept>
@@ -23,6 +24,7 @@
 #include "cpu.hpp"
 #include "decoder.hpp"
 #include "joypad.hpp"
+#include "keymap.hpp"
 #include "ppu.hpp"
 #include "print.h"
 #include "system.hpp"
@@ -38,7 +40,16 @@ constexpr std::string_view kUsage = R"(Usage: lameboy <rom_filepath> [options]
   --dump FILE         Write the final framebuffer as a PPM image
   --trace             Print decoded instructions as they execute
   --serial            Print bytes written to the serial port
-  --interactive       Play in the terminal at ~60fps (q to quit)
+  --interactive       Play in the terminal at ~60fps
+                      (defaults: p pause, r reset, q quit, Ctrl-C exits)
+  --keymap SPEC       Rebind interactive controls with comma-separated
+                      action=key pairs. Actions: up, down, left, right, a, b,
+                      start, select, pause, reset, quit. Keys: single printable
+                      characters (case-insensitive) or up, down, left, right
+                      (arrows), enter, space, backspace, tab, escape.
+                      Entries apply left-to-right; each replaces that action's
+                      previous keys and later entries win key conflicts.
+                      e.g. --keymap "up=w,down=s,left=a,right=d,a=z,b=x,quit=q"
   --press FRAME:BTN   Press a button for 5 frames (btn: a, b, start,
                       select, up, down, left, right)
   --help              Show this message
@@ -60,6 +71,7 @@ struct Options
     bool show_serial = false;
     bool interactive = false;
     bool show_help = false;
+    KeyMap keymap = KeyMap::Defaults();
     std::vector<PressEvent> presses;
 };
 
@@ -168,6 +180,22 @@ bool ParseArgs(int argc, char **argv, Options &options)
         {
             options.interactive = true;
         }
+        else if (arg == "--keymap")
+        {
+            if (i + 1 >= argc)
+            {
+                std::println(stderr, "--keymap requires a spec (e.g. \"a=z,start=enter\")");
+                return false;
+            }
+            const std::string_view spec = argv[++i];
+            auto parsed = KeyMap::Parse(spec);
+            if (!parsed)
+            {
+                std::println(stderr, "Invalid --keymap '{}': {}", spec, parsed.error());
+                return false;
+            }
+            options.keymap = std::move(*parsed);
+        }
         else if (arg == "--press")
         {
             if (i + 1 >= argc)
@@ -237,89 +265,197 @@ void WritePpm(const std::filesystem::path &path, const PPU::Framebuffer &framebu
     out.write(buffer.data(), static_cast<std::streamsize>(buffer.size()));
 }
 
-[[nodiscard]] Button KeyToButton(Key key) noexcept
+using SteadyClock = std::chrono::steady_clock;
+
+// Terminal typematic repeats keep refreshing a button's release deadline, so a
+// held key stays pressed while taps and released keys let go promptly.
+constexpr auto kKeyReleaseTimeout = std::chrono::milliseconds(220);
+constexpr std::size_t kButtonCount = 8;
+
+[[nodiscard]] std::optional<Button> ActionToButton(InputAction action) noexcept
 {
-    switch (key)
+    switch (action)
     {
-    case Key::Up:
+    case InputAction::Up:
         return Button::Up;
-    case Key::Down:
+    case InputAction::Down:
         return Button::Down;
-    case Key::Left:
+    case InputAction::Left:
         return Button::Left;
-    case Key::Right:
+    case InputAction::Right:
         return Button::Right;
-    case Key::A:
+    case InputAction::A:
         return Button::A;
-    case Key::B:
+    case InputAction::B:
         return Button::B;
-    case Key::Start:
+    case InputAction::Start:
         return Button::Start;
-    case Key::Select:
+    case InputAction::Select:
         return Button::Select;
-    case Key::Quit:
+    case InputAction::Pause:
+    case InputAction::Reset:
+    case InputAction::Quit:
         break;
     }
-    return Button::A;
+    return std::nullopt;
 }
 
-void RunInteractive(System &system)
+[[nodiscard]] std::string BuildStatus(const KeyMap &keymap, bool paused,
+                                      std::string_view notice)
+{
+    std::string status = "lameboy";
+    if (!notice.empty())
+    {
+        status += std::format(" | {}", notice);
+    }
+    if (paused)
+    {
+        status += " | PAUSED";
+    }
+    status += " |";
+
+    const auto add_hint = [&status, &keymap](InputAction action, std::string_view label) {
+        const auto key = keymap.KeyFor(action);
+        if (!key)
+        {
+            return;
+        }
+        status += ' ';
+        status += *key;
+        status += ':';
+        status += label;
+    };
+    add_hint(InputAction::Pause, paused ? "resume" : "pause");
+    add_hint(InputAction::Reset, "reset");
+    add_hint(InputAction::Quit, "quit");
+    status += "  (--keymap to rebind)";
+    return status;
+}
+
+void RunInteractive(std::unique_ptr<System> &system, const std::string &rom_path,
+                    const KeyMap &keymap)
 {
     Terminal terminal;
     terminal.Enter();
 
-    Joypad &joypad = system.GetBus().GetJoypad();
-    std::array<int, 8> release_frame{};
-    release_frame.fill(-1);
+    std::array<std::optional<SteadyClock::time_point>, kButtonCount> release_deadline{};
+    // Pause/reset are edge-triggered: ignore typematic repeats until the key
+    // has been quiet for the same timeout used for button release.
+    std::optional<SteadyClock::time_point> pause_held_until;
+    std::optional<SteadyClock::time_point> reset_held_until;
 
-    constexpr int kHoldFrames = 6;
-    int frame = 0;
-    auto next_frame = std::chrono::steady_clock::now();
+    [[maybe_unused]] int frame = 0;
+    bool paused = false;
+    auto notice_until = SteadyClock::time_point::min();
+    std::string notice;
+    auto next_frame = SteadyClock::now();
     bool running = true;
 
     while (running)
     {
-        for (const Key key : terminal.PollKeys())
+        const auto now = SteadyClock::now();
+
         {
-            if (key == Key::Quit)
+            Joypad &joypad = system->GetBus().GetJoypad();
+            for (std::size_t i = 0; i < release_deadline.size(); ++i)
+            {
+                if (release_deadline[i] && now >= *release_deadline[i])
+                {
+                    joypad.SetButton(static_cast<Button>(i), false);
+                    release_deadline[i].reset();
+                }
+            }
+        }
+
+        for (const std::string &token : terminal.PollKeys())
+        {
+            if (token == kTerminalInterruptToken)
             {
                 running = false;
                 break;
             }
-            const Button button = KeyToButton(key);
-            joypad.SetButton(button, true);
-            release_frame[std::to_underlying(button)] = frame + kHoldFrames;
+            const auto action = keymap.Lookup(token);
+            if (!action)
+            {
+                continue;
+            }
+
+            if (const auto button = ActionToButton(*action))
+            {
+                system->GetBus().GetJoypad().SetButton(*button, true);
+                release_deadline[static_cast<std::size_t>(std::to_underlying(*button))] =
+                    now + kKeyReleaseTimeout;
+                continue;
+            }
+
+            switch (*action)
+            {
+            case InputAction::Pause:
+                if (pause_held_until && now < *pause_held_until)
+                {
+                    pause_held_until = now + kKeyReleaseTimeout;
+                    break;
+                }
+                pause_held_until = now + kKeyReleaseTimeout;
+                paused = !paused;
+                break;
+            case InputAction::Reset:
+                if (reset_held_until && now < *reset_held_until)
+                {
+                    reset_held_until = now + kKeyReleaseTimeout;
+                    break;
+                }
+                reset_held_until = now + kKeyReleaseTimeout;
+                if (auto cartridge = Cartridge::Load(rom_path))
+                {
+                    system = std::make_unique<System>(std::move(*cartridge));
+                    release_deadline.fill(std::nullopt);
+                    frame = 0;
+                    paused = false;
+                    notice = "RESET";
+                }
+                else
+                {
+                    notice = "RESET FAILED";
+                }
+                notice_until = now + std::chrono::seconds(1);
+                break;
+            case InputAction::Quit:
+                running = false;
+                break;
+            default:
+                break;
+            }
+            if (!running)
+            {
+                break;
+            }
         }
         if (!running)
         {
             break;
         }
 
-        for (std::size_t i = 0; i < release_frame.size(); ++i)
+        if (!paused)
         {
-            if (release_frame[i] == frame)
-            {
-                joypad.SetButton(static_cast<Button>(i), false);
-                release_frame[i] = -1;
-            }
+            system->RunFrame();
+            ++frame;
         }
 
-        system.RunFrame();
-        ++frame;
-
-        constexpr std::string_view status =
-            "lameboy | q:quit  arrows/WASD:move  z:A  x:B  enter:start  backspace:select";
-        terminal.Render(system.GetPPU().GetFramebuffer(), status);
+        const std::string status =
+            BuildStatus(keymap, paused, now < notice_until ? std::string_view(notice)
+                                                            : std::string_view{});
+        terminal.Render(system->GetPPU().GetFramebuffer(), status);
 
         next_frame += std::chrono::microseconds(16674);
-        const auto now = std::chrono::steady_clock::now();
-        if (next_frame > now)
+        const auto after_render = SteadyClock::now();
+        if (next_frame > after_render)
         {
             std::this_thread::sleep_until(next_frame);
         }
         else
         {
-            next_frame = now;
+            next_frame = after_render;
         }
     }
 
@@ -389,12 +525,12 @@ int main(int argc, char **argv)
         }
         std::println("{}", cartridge->GetInfo());
 
-        System system(std::move(*cartridge), std::move(boot_rom));
-        Joypad &joypad = system.GetBus().GetJoypad();
+        auto system = std::make_unique<System>(std::move(*cartridge), std::move(boot_rom));
+        Joypad &joypad = system->GetBus().GetJoypad();
 
         if (options.interactive)
         {
-            RunInteractive(system);
+            RunInteractive(system, options.rom_path, options.keymap);
             return EXIT_SUCCESS;
         }
 
@@ -414,24 +550,25 @@ int main(int argc, char **argv)
 
             if (options.trace)
             {
-                RunTracedFrame(system);
+                RunTracedFrame(*system);
             }
             else
             {
-                system.RunFrame();
+                system->RunFrame();
             }
         }
 
         if (options.dump_path)
         {
-            WritePpm(*options.dump_path, system.GetPPU().GetFramebuffer());
+            WritePpm(*options.dump_path, system->GetPPU().GetFramebuffer());
             std::println("Wrote framebuffer to {}", *options.dump_path);
         }
         if (options.show_serial)
         {
-            std::print("{}", system.GetBus().SerialOutput());
+            std::print("{}", system->GetBus().SerialOutput());
         }
-        std::println("Ran {} frame(s). PC={}", options.frames, ToHex(system.GetCPU().registers.pc));
+        std::println("Ran {} frame(s). PC={}", options.frames,
+                     ToHex(system->GetCPU().registers.pc));
     }
     catch (const std::exception &exception)
     {
