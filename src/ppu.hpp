@@ -52,12 +52,27 @@ public:
     [[nodiscard]] Byte WindowLine() const noexcept { return window_line_; }
     [[nodiscard]] Byte LcdcRegister() const noexcept { return lcdc_; }
     [[nodiscard]] Byte StatRegister() const noexcept { return stat_; }
+    [[nodiscard]] bool BlocksCpuOamAccess() const noexcept
+    {
+        return LcdEnabled() && (mode_ == 2 || mode_ == 3);
+    }
+    [[nodiscard]] bool StatLine() const noexcept { return stat_line_; }
 
     [[nodiscard]] PpuState CaptureState() const noexcept;
     void RestoreState(const PpuState &state) noexcept;
 
 private:
     static constexpr unsigned DotsPerLine = 456;
+    // Mode 2 is fixed at 80 dots. Mode 3 is modelled as 12 initial fetch dots
+    // plus 160 pixel dots, plus (SCX & 7) fine-scroll dots and 6 dots of
+    // sprite-fetch penalty per sprite selected for the scanline:
+    //   mode3 = 172 + (SCX & 7) + 6 * selected_sprites
+    // Mode 0 fills the remainder of the 456-dot scanline.
+    static constexpr unsigned Mode2End = 80;
+    static constexpr unsigned Mode3BaseDots = 172;
+    static constexpr unsigned Mode3InitialFetchDots = 12;
+    static constexpr unsigned Mode3FineScrollMax = 7;
+    static constexpr unsigned Mode3SpritePenaltyDots = 6;
     static constexpr Byte VisibleLines = 144;
     static constexpr Byte TotalLines = 154;
     static constexpr std::size_t MaxSpritesPerLine = 10;
@@ -70,17 +85,19 @@ private:
         Byte flags = 0;
         Byte row = 0;
         Byte oamIndex = 0;
+        Byte height = 8;
     };
 
     void SetMode(Byte mode) noexcept;
     void UpdateCoincidence() noexcept;
+    void UpdateStatLine() noexcept;
     void AdvanceDots(unsigned cycles) noexcept;
     void EndScanline() noexcept;
-    void RenderScanline(Byte line) noexcept;
-    [[nodiscard]] bool RenderBackgroundAndWindow(Byte line, std::span<Byte, ScreenWidth> row,
-                                                 std::span<Byte, ScreenWidth> bgColors) noexcept;
-    void RenderSprites(Byte line, std::span<Byte, ScreenWidth> row,
-                       std::span<const Byte, ScreenWidth> bgColors) noexcept;
+
+    void StartScanline() noexcept;
+    void SelectSpritesForLine(Byte line) noexcept;
+    void RenderNextPixel() noexcept;
+    void RenderPixelsUntil(unsigned elapsed) noexcept;
     [[nodiscard]] Word TileDataAddress(Byte tile, Byte row) const noexcept;
     [[nodiscard]] Byte FetchTilePixel(Word tileAddress, Byte bit) const noexcept;
     [[nodiscard]] Byte FetchMapPixel(Byte mapBase, Byte pixelX, Byte pixelY) const noexcept;
@@ -105,4 +122,14 @@ private:
     Byte window_line_ = 0;
     bool frame_complete_ = false;
     bool lyc_coincidence_ = false;
+    bool stat_line_ = false;
+
+    // Incremental mode 3 rendering state.
+    std::array<SelectedSprite, MaxSpritesPerLine> selected_sprites_{};
+    std::size_t selected_sprite_count_ = 0;
+    std::array<unsigned, ScreenWidth> pixel_due_{};
+    unsigned next_pixel_ = 0;
+    unsigned mode3_end_ = 0;
+    Byte render_line_ = 0;
+    bool window_shown_this_line_ = false;
 };

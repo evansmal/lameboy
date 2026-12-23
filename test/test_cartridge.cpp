@@ -936,7 +936,10 @@ void TestMbc5Banking()
     auto rom = BuildRom(8u << 20, CartridgeType::Mbc5, 8, 0, "MBC5ROM");
     Cartridge cart = FromBytesOk(std::move(rom));
     CHECK_EQ(cart.Read(0x0100), kBank0Fill);
+    // Bank 1 is mapped in the switchable window at power-up.
+    CHECK_EQ(cart.Read(0x4000), ExpectedBankByte(1));
     // Bank 0 is allowed in the switchable window on MBC5.
+    cart.Write(0x2000, 0);
     CHECK_EQ(cart.Read(0x4000), ExpectedBankByte(0));
 
     cart.Write(0x2000, 1);

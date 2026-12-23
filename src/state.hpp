@@ -117,6 +117,16 @@ struct CartridgeState
     std::int64_t rtc_anchor_time = 0;
 };
 
+struct PpuSpriteState
+{
+    Byte x = 0;
+    Byte tile = 0;
+    Byte flags = 0;
+    Byte row = 0;
+    Byte oam_index = 0;
+    Byte height = 8;
+};
+
 struct PpuState
 {
     Byte lcdc = 0x91;
@@ -135,6 +145,14 @@ struct PpuState
     Byte window_line = 0;
     bool frame_complete = false;
     bool lyc_coincidence = false;
+    bool stat_line = false;
+    std::array<PpuSpriteState, 10> selected_sprites{};
+    std::uint32_t selected_sprite_count = 0;
+    std::array<std::uint32_t, 160> pixel_due{};
+    std::uint32_t next_pixel = 0;
+    std::uint32_t mode3_end = 0;
+    Byte render_line = 0;
+    bool window_shown_this_line = false;
     std::array<Byte, 160 * 144> framebuffer{};
 };
 
@@ -220,6 +238,10 @@ struct BusState
     Byte serial_data = 0;
     Byte serial_control = 0;
     Byte dma_register = 0;
+    bool dma_active = false;
+    Byte dma_startup_mcycles = 0;
+    Word dma_index = 0;
+    Byte dma_accumulator = 0;
     bool boot_rom_enabled = false;
     std::string serial_output;
     PpuState ppu;

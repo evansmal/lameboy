@@ -468,7 +468,9 @@ void Cartridge::Initialize()
     }
     rtc_anchor_time_ = ReadClock();
 
-    mbc5_rom_bank_ = 0;
+    // Hardware maps bank 1 into 0x4000-0x7FFF at power-up; unlike MBC1,
+    // MBC5 can subsequently select bank 0 explicitly in that window.
+    mbc5_rom_bank_ = 1;
     mbc5_ram_bank_ = 0;
 
     const std::span<const Byte> romView{rom_};

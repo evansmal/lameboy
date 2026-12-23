@@ -382,6 +382,7 @@ void TestLycCoincidence()
         PPU ppu(mem);
         ppu.Reset();
 
+        // The reset coincidence flag is false even though LY == LYC == 0.
         ppu.WriteRegister(0xFF41, 0x40);
         ppu.WriteRegister(0xFF45, 5);
         CHECK_EQ(ppu.ReadRegister(0xFF41) & 0x04, 0);
@@ -521,9 +522,11 @@ void TestStatModeInterrupts()
         ppu.Tick(204);
         CHECK_EQ(ppu.Ly(), 1);
         CHECK_EQ(ppu.Mode(), 2);
+        // The line remained high across HBlank -> Mode 2 because both sources
+        // are enabled, so entering Mode 2 does not raise a second interrupt.
+        CHECK_EQ(mem.lcdStatInterrupts, 1);
+        ppu.Tick(456);
         CHECK_EQ(mem.lcdStatInterrupts, 2);
-        ppu.Tick(252);
-        CHECK_EQ(mem.lcdStatInterrupts, 3);
     }
 }
 
@@ -1015,6 +1018,435 @@ void TestSprites()
         CHECK_EQ(Fb(ppu, 159, 0), 1);
     }
 }
+void TestStatBlockingAndEdges()
+{
+    {
+        FakePpuMemory mem;
+        PPU ppu(mem);
+        ppu.Reset();
+
+        // HBlank interrupt while in Mode 2: inactive, no edge.
+        ppu.WriteRegister(0xFF41, 0x08);
+        CHECK(!ppu.StatLine());
+        CHECK_EQ(mem.lcdStatInterrupts, 0);
+
+        // Enabling the Mode 2 OAM source while in Mode 2 raises the line once.
+        ppu.WriteRegister(0xFF41, 0x28);
+        CHECK(ppu.StatLine());
+        CHECK_EQ(mem.lcdStatInterrupts, 1);
+
+        // Rewriting STAT while the line is already high does not retrigger,
+        // even when another currently-satisfied source is enabled.
+        ppu.WriteRegister(0xFF41, 0x28);
+        ppu.WriteRegister(0xFF41, 0x38);
+        CHECK(ppu.StatLine());
+        CHECK_EQ(mem.lcdStatInterrupts, 1);
+
+        // Dropping the line and raising it again produces a fresh edge.
+        ppu.WriteRegister(0xFF41, 0x00);
+        CHECK(!ppu.StatLine());
+        CHECK_EQ(mem.lcdStatInterrupts, 1);
+        ppu.WriteRegister(0xFF41, 0x20);
+        CHECK(ppu.StatLine());
+        CHECK_EQ(mem.lcdStatInterrupts, 2);
+
+        ppu.Tick(80);
+        CHECK_EQ(ppu.Mode(), 3);
+        CHECK(!ppu.StatLine());
+        ppu.Tick(172);
+        CHECK_EQ(ppu.Mode(), 0);
+        CHECK(!ppu.StatLine());
+        CHECK_EQ(mem.lcdStatInterrupts, 2);
+        ppu.Tick(204);
+        CHECK_EQ(ppu.Ly(), 1);
+        CHECK_EQ(ppu.Mode(), 2);
+        CHECK(ppu.StatLine());
+        CHECK_EQ(mem.lcdStatInterrupts, 3);
+    }
+
+    {
+        FakePpuMemory mem;
+        PPU ppu(mem);
+        ppu.Reset();
+
+        // HBlank raises the line; enabling LYC for the current line while the
+        // line is already high must be blocked from generating another edge.
+        ppu.WriteRegister(0xFF45, 0);
+        ppu.WriteRegister(0xFF41, 0x08);
+        ppu.Tick(252);
+        CHECK_EQ(ppu.Mode(), 0);
+        CHECK(ppu.StatLine());
+        CHECK_EQ(mem.lcdStatInterrupts, 1);
+
+        ppu.WriteRegister(0xFF41, 0x48); // Add LYC (LY == LYC == 0).
+        CHECK(ppu.StatLine());
+        CHECK_EQ(mem.lcdStatInterrupts, 1);
+
+        // Removing HBlank keeps the line high via LYC: still no new edge.
+        ppu.WriteRegister(0xFF41, 0x40);
+        CHECK(ppu.StatLine());
+        CHECK_EQ(mem.lcdStatInterrupts, 1);
+
+        ppu.WriteRegister(0xFF41, 0x00);
+        CHECK(!ppu.StatLine());
+        ppu.WriteRegister(0xFF41, 0x40);
+        CHECK(ppu.StatLine());
+        CHECK_EQ(mem.lcdStatInterrupts, 2);
+
+        // Mid-line LYC changes recompute coincidence and the STAT line.
+        ppu.WriteRegister(0xFF45, 5);
+        CHECK(!ppu.StatLine());
+        CHECK_EQ(ppu.ReadRegister(0xFF41) & 0x04, 0);
+        ppu.WriteRegister(0xFF45, 0);
+        CHECK(ppu.StatLine());
+        CHECK_EQ(ppu.ReadRegister(0xFF41) & 0x04, 0x04);
+        CHECK_EQ(mem.lcdStatInterrupts, 3);
+    }
+
+    {
+        FakePpuMemory mem;
+        PPU ppu(mem);
+        ppu.Reset();
+
+        ppu.WriteRegister(0xFF41, 0x20); // Mode 2 source active immediately.
+        CHECK(ppu.StatLine());
+        CHECK_EQ(mem.lcdStatInterrupts, 1);
+
+        // Disabling the LCD forces the line low without interrupting.
+        ppu.WriteRegister(0xFF40, 0x00);
+        CHECK(!ppu.StatLine());
+        CHECK_EQ(mem.lcdStatInterrupts, 1);
+
+        // STAT writes while the LCD is off never request an interrupt.
+        ppu.WriteRegister(0xFF41, 0x78);
+        ppu.WriteRegister(0xFF41, 0x20);
+        CHECK(!ppu.StatLine());
+        CHECK_EQ(mem.lcdStatInterrupts, 1);
+
+        // Re-enabling the LCD recomputes the line (Mode 2 + OAM bit at LY=0).
+        ppu.WriteRegister(0xFF40, LcdcEnable | LcdcBg | LcdcUnsignedTileData);
+        CHECK(ppu.StatLine());
+        CHECK_EQ(mem.lcdStatInterrupts, 2);
+    }
+
+    {
+        FakePpuMemory mem;
+        PPU ppu(mem);
+        ppu.Reset();
+        ppu.WriteRegister(0xFF41, 0x40);
+
+        // Establish LY == LYC coincidence while the LCD is on.
+        ppu.Tick(1);
+        CHECK((ppu.ReadRegister(0xFF41) & 0x04) == 0x04);
+        CHECK(ppu.StatLine());
+        CHECK_EQ(mem.lcdStatInterrupts, 1);
+
+        // The coincidence flag is retained while off, and LYC writes have no
+        // effect because the comparison clock is stopped.
+        ppu.WriteRegister(0xFF40, 0x00);
+        CHECK((ppu.ReadRegister(0xFF41) & 0x04) == 0x04);
+        CHECK(!ppu.StatLine());
+        ppu.WriteRegister(0xFF45, 1);
+        CHECK((ppu.ReadRegister(0xFF41) & 0x04) == 0x04);
+        CHECK_EQ(mem.lcdStatInterrupts, 1);
+
+        // Re-enabling compares LY=0 with LYC=1: flag clears, no interrupt.
+        ppu.WriteRegister(0xFF40, LcdcEnable | LcdcBg | LcdcUnsignedTileData);
+        CHECK((ppu.ReadRegister(0xFF41) & 0x04) == 0);
+        CHECK(!ppu.StatLine());
+        CHECK_EQ(mem.lcdStatInterrupts, 1);
+
+        // Flag false -> true on re-enable generates an interrupt.
+        ppu.WriteRegister(0xFF45, 0);
+        CHECK_EQ(mem.lcdStatInterrupts, 2);
+        CHECK(ppu.StatLine());
+
+        // Flag true -> true across an off/on cycle is blocked from retriggering.
+        ppu.WriteRegister(0xFF40, 0x00);
+        ppu.WriteRegister(0xFF40, LcdcEnable | LcdcBg | LcdcUnsignedTileData);
+        CHECK((ppu.ReadRegister(0xFF41) & 0x04) == 0x04);
+        CHECK(ppu.StatLine());
+        CHECK_EQ(mem.lcdStatInterrupts, 2);
+    }
+}
+
+void TestVariableMode3Duration()
+{
+    {
+        // SCX fine offset adds 0..7 dots to the 172-dot base mode 3.
+        FakePpuMemory mem;
+        PPU ppu(mem);
+        ppu.Reset();
+        ppu.WriteRegister(0xFF40, LcdcEnable | LcdcBg | LcdcUnsignedTileData);
+        ppu.WriteRegister(0xFF43, 5);
+
+        ppu.Tick(80);
+        CHECK_EQ(ppu.Mode(), 3);
+        CHECK_EQ(ppu.Ly(), 0);
+        ppu.Tick(176);
+        CHECK_EQ(ppu.Mode(), 3);
+        ppu.Tick(1);
+        CHECK_EQ(ppu.Mode(), 0);
+        CHECK_EQ(ppu.Ly(), 0);
+
+        // Total line length stays 456 dots.
+        ppu.Tick(198);
+        CHECK_EQ(ppu.Mode(), 0);
+        CHECK_EQ(ppu.Ly(), 0);
+        ppu.Tick(1);
+        CHECK_EQ(ppu.Mode(), 2);
+        CHECK_EQ(ppu.Ly(), 1);
+    }
+
+    {
+        // Only the low 3 bits of SCX contribute to mode 3 length.
+        FakePpuMemory mem;
+        PPU ppu(mem);
+        ppu.Reset();
+        ppu.WriteRegister(0xFF40, LcdcEnable | LcdcBg | LcdcUnsignedTileData);
+        ppu.WriteRegister(0xFF43, 0xF8);
+
+        ppu.Tick(80);
+        CHECK_EQ(ppu.Mode(), 3);
+        ppu.Tick(171);
+        CHECK_EQ(ppu.Mode(), 3);
+        ppu.Tick(1);
+        CHECK_EQ(ppu.Mode(), 0);
+        ppu.Tick(204);
+        CHECK_EQ(ppu.Mode(), 2);
+        CHECK_EQ(ppu.Ly(), 1);
+    }
+
+    {
+        // Each sprite selected for the line adds a 6-dot fetch penalty.
+        FakePpuMemory mem;
+        PPU ppu(mem);
+        ppu.Reset();
+        ppu.WriteRegister(0xFF40, LcdcEnable | LcdcSprites);
+        mem.SetOam(0, 16, 8, 1, 0);
+
+        ppu.Tick(80);
+        CHECK_EQ(ppu.Mode(), 3);
+        ppu.Tick(177); // 172 + 6 = 178
+        CHECK_EQ(ppu.Mode(), 3);
+        ppu.Tick(1);
+        CHECK_EQ(ppu.Mode(), 0);
+        ppu.Tick(456 - 80 - 178);
+        CHECK_EQ(ppu.Mode(), 2);
+        CHECK_EQ(ppu.Ly(), 1);
+
+        ppu.Reset();
+        ppu.WriteRegister(0xFF40, LcdcEnable | LcdcSprites);
+        mem.SetOam(0, 16, 8, 1, 0);
+        mem.SetOam(1, 16, 16, 1, 0);
+        mem.SetOam(2, 16, 24, 1, 0);
+
+        ppu.Tick(80);
+        CHECK_EQ(ppu.Mode(), 3);
+        ppu.Tick(189); // 172 + 18 = 190
+        CHECK_EQ(ppu.Mode(), 3);
+        ppu.Tick(1);
+        CHECK_EQ(ppu.Mode(), 0);
+    }
+
+    {
+        // Sprites disabled in LCDC do not add a mode 3 penalty.
+        FakePpuMemory mem;
+        PPU ppu(mem);
+        ppu.Reset();
+        ppu.WriteRegister(0xFF40, LcdcEnable | LcdcBg | LcdcUnsignedTileData);
+        mem.SetOam(0, 16, 8, 1, 0);
+
+        ppu.Tick(80);
+        CHECK_EQ(ppu.Mode(), 3);
+        ppu.Tick(171);
+        CHECK_EQ(ppu.Mode(), 3);
+        ppu.Tick(1);
+        CHECK_EQ(ppu.Mode(), 0);
+    }
+}
+
+void SetupPatternBackground(FakePpuMemory &mem, PPU &ppu) noexcept
+{
+    ppu.Reset();
+    ppu.WriteRegister(0xFF40, LcdcEnable | LcdcBg | LcdcUnsignedTileData);
+    ppu.WriteRegister(0xFF47, 0xE4); // Identity palette: color -> shade.
+    WriteTilePattern(mem, 0x8000, 0);
+    FillMap(mem, 0x9800, 0);
+}
+
+void TestMidScanlineBackgroundChanges()
+{
+    {
+        // Changing SCX mid-mode-3 affects only pixels rendered afterwards.
+        FakePpuMemory mem;
+        PPU ppu(mem);
+        SetupPatternBackground(mem, ppu);
+        ppu.WriteRegister(0xFF43, 0);
+
+        ppu.Tick(80); // Enter mode 3.
+        ppu.Tick(92); // Render pixels 0..80 with SCX=0.
+        CHECK_EQ(ppu.Mode(), 3);
+        ppu.WriteRegister(0xFF43, 1);
+        ppu.Tick(456 - 80 - 92);
+
+        for (unsigned x = 0; x <= 80; ++x)
+        {
+            CHECK_EQ(Fb(ppu, x, 0), PatternColor(x % 8, 0, 0));
+        }
+        for (unsigned x = 81; x < PPU::ScreenWidth; ++x)
+        {
+            CHECK_EQ(Fb(ppu, x, 0), PatternColor((x + 1) % 8, 0, 0));
+        }
+    }
+
+    {
+        // Changing SCY mid-mode-3 changes the source row for later pixels.
+        FakePpuMemory mem;
+        PPU ppu(mem);
+        SetupPatternBackground(mem, ppu);
+        ppu.WriteRegister(0xFF42, 0);
+
+        ppu.Tick(80);
+        ppu.Tick(92);
+        ppu.WriteRegister(0xFF42, 3);
+        ppu.Tick(456 - 80 - 92);
+
+        for (unsigned x = 0; x <= 80; ++x)
+        {
+            CHECK_EQ(Fb(ppu, x, 0), PatternColor(x % 8, 0, 0));
+        }
+        for (unsigned x = 81; x < PPU::ScreenWidth; ++x)
+        {
+            CHECK_EQ(Fb(ppu, x, 0), PatternColor(x % 8, 3, 0));
+        }
+    }
+
+    {
+        // Disabling LCDC bit 0 (BG enable) mid-line blanks later pixels.
+        FakePpuMemory mem;
+        PPU ppu(mem);
+        SetupPatternBackground(mem, ppu);
+
+        ppu.Tick(80);
+        ppu.Tick(52); // Pixels 0..40 rendered.
+        CHECK_EQ(Fb(ppu, 1, 0), 1);
+        CHECK_EQ(Fb(ppu, 39, 0), 3);
+        ppu.WriteRegister(0xFF40, LcdcEnable | LcdcUnsignedTileData);
+        ppu.Tick(456 - 80 - 52);
+
+        for (unsigned x = 41; x < PPU::ScreenWidth; ++x)
+        {
+            CHECK_EQ(Fb(ppu, x, 0), 0);
+        }
+    }
+
+    {
+        // Changing BGP mid-line remaps all subsequent background pixels.
+        FakePpuMemory mem;
+        PPU ppu(mem);
+        SetupPatternBackground(mem, ppu);
+
+        ppu.Tick(80);
+        ppu.Tick(52);
+        ppu.WriteRegister(0xFF47, 0x1B);
+        ppu.Tick(456 - 80 - 52);
+
+        for (unsigned x = 0; x <= 40; ++x)
+        {
+            CHECK_EQ(Fb(ppu, x, 0), PatternColor(x % 8, 0, 0));
+        }
+        for (unsigned x = 41; x < PPU::ScreenWidth; ++x)
+        {
+            const Byte raw = PatternColor(x % 8, 0, 0);
+            const Byte expected = static_cast<Byte>((0x1Bu >> (raw * 2u)) & 3u);
+            CHECK_EQ(Fb(ppu, x, 0), expected);
+        }
+    }
+}
+
+void TestMidScanlineSpriteAndWindowChanges()
+{
+    {
+        // Changing OBP0 mid-line affects subsequent pixels of a sprite.
+        FakePpuMemory mem;
+        PPU ppu(mem);
+        ppu.Reset();
+        ppu.WriteRegister(0xFF40, LcdcEnable | LcdcSprites);
+        ppu.WriteRegister(0xFF48, 0xE4);
+        WriteTilePattern(mem, 0x8000 + 1 * 16, 0);
+        mem.SetOam(0, 16, 8 + 40, 1, 0x00);
+
+        ppu.Tick(80);
+        ppu.Tick(60); // Renders through x = 42 (pixels x40..42 use OBP0=0xE4).
+        CHECK_EQ(Fb(ppu, 41, 0), 1);
+        CHECK_EQ(Fb(ppu, 42, 0), 2);
+        ppu.WriteRegister(0xFF48, 0x1B);
+        ppu.Tick(456 - 80 - 60);
+
+        CHECK_EQ(Fb(ppu, 41, 0), 1);
+        CHECK_EQ(Fb(ppu, 42, 0), 2);
+        CHECK_EQ(Fb(ppu, 43, 0), 0); // Raw color 3 -> shade 0, or transparent x44.
+        CHECK_EQ(Fb(ppu, 44, 0), 0);
+        CHECK_EQ(Fb(ppu, 45, 0), 2); // Raw color 1 remapped to shade 2.
+        CHECK_EQ(Fb(ppu, 46, 0), 1); // Raw color 2 remapped to shade 1.
+        CHECK_EQ(Fb(ppu, 47, 0), 0);
+        CHECK_EQ(Fb(ppu, 48, 0), 0);
+    }
+
+    {
+        // Enabling the window with a mid-line WX write affects later pixels.
+        FakePpuMemory mem;
+        PPU ppu(mem);
+        ppu.Reset();
+        ppu.WriteRegister(0xFF40, LcdcEnable | LcdcWindowMap | LcdcWindowEnable |
+                                       LcdcUnsignedTileData | LcdcBg);
+        ppu.WriteRegister(0xFF47, 0xE4);
+        WriteTileSolid(mem, 0x8000 + 1 * 16, 1);
+        WriteTileSolid(mem, 0x8000 + 2 * 16, 2);
+        FillMap(mem, 0x9800, 1);
+        FillMap(mem, 0x9C00, 2);
+        ppu.WriteRegister(0xFF4A, 0);   // WY = 0
+        ppu.WriteRegister(0xFF4B, 167); // WX = 167: window disabled.
+
+        ppu.Tick(80);
+        ppu.Tick(52); // Pixels 0..40 rendered as background.
+        CHECK_EQ(Fb(ppu, 40, 0), 1);
+        ppu.WriteRegister(0xFF4B, 50); // Window starts at x = 43.
+        ppu.Tick(456 - 80 - 52);
+
+        CHECK_EQ(Fb(ppu, 41, 0), 1);
+        CHECK_EQ(Fb(ppu, 42, 0), 1);
+        CHECK_EQ(Fb(ppu, 43, 0), 2);
+        CHECK_EQ(Fb(ppu, 159, 0), 2);
+    }
+
+    {
+        // Changing WY mid-line enables the window on the current line.
+        FakePpuMemory mem;
+        PPU ppu(mem);
+        ppu.Reset();
+        ppu.WriteRegister(0xFF40, LcdcEnable | LcdcWindowMap | LcdcWindowEnable |
+                                       LcdcUnsignedTileData | LcdcBg);
+        ppu.WriteRegister(0xFF47, 0xE4);
+        WriteTileSolid(mem, 0x8000 + 1 * 16, 1);
+        WriteTileSolid(mem, 0x8000 + 2 * 16, 2);
+        FillMap(mem, 0x9800, 1);
+        FillMap(mem, 0x9C00, 2);
+        ppu.WriteRegister(0xFF4A, 1); // WY = 1: no window on line 0.
+        ppu.WriteRegister(0xFF4B, 7); // WX = 7: window starts at x = 0.
+
+        ppu.Tick(80);
+        ppu.Tick(52);
+        CHECK_EQ(Fb(ppu, 40, 0), 1);
+        ppu.WriteRegister(0xFF4A, 0);
+        ppu.Tick(456 - 80 - 52);
+
+        CHECK_EQ(Fb(ppu, 40, 0), 1);
+        CHECK_EQ(Fb(ppu, 41, 0), 2);
+        CHECK_EQ(Fb(ppu, 159, 0), 2);
+    }
+}
 } // namespace
 
 int main()
@@ -1024,10 +1456,14 @@ int main()
     TestLcdDisableAndReenable();
     TestLycCoincidence();
     TestStatModeInterrupts();
+    TestStatBlockingAndEdges();
     TestBackgroundRendering();
     TestBackgroundScrolling();
     TestWindowRendering();
     TestSprites();
+    TestVariableMode3Duration();
+    TestMidScanlineBackgroundChanges();
+    TestMidScanlineSpriteAndWindowChanges();
 
     if (failures != 0)
     {
