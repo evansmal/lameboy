@@ -149,6 +149,8 @@ struct PpuState
     bool frame_complete = false;
     bool lyc_coincidence = false;
     bool stat_line = false;
+    bool first_line_after_enable = false;
+    bool ly_incremented = false;
     std::array<PpuSpriteState, 10> selected_sprites{};
     std::uint32_t selected_sprite_count = 0;
     std::array<std::uint32_t, 160> pixel_due{};

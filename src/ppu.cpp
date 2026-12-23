@@ -55,6 +55,8 @@ void PPU::Reset() noexcept
     frame_complete_ = false;
     lyc_coincidence_ = false;
     stat_line_ = false;
+    first_line_after_enable_ = false;
+    ly_incremented_ = false;
     selected_sprite_count_ = 0;
     next_pixel_ = 0;
     mode3_end_ = 0;
@@ -81,6 +83,8 @@ void PPU::ResetPreBoot() noexcept
     window_line_ = 0;
     frame_complete_ = false;
     lyc_coincidence_ = false;
+    first_line_after_enable_ = false;
+    ly_incremented_ = false;
 }
 
 void PPU::Tick(unsigned cycles) noexcept
@@ -91,6 +95,8 @@ void PPU::Tick(unsigned cycles) noexcept
         dots_ = 0;
         mode_ = 0;
         stat_line_ = false;
+        first_line_after_enable_ = false;
+        ly_incremented_ = false;
         return;
     }
 
@@ -106,82 +112,150 @@ void PPU::AdvanceDots(unsigned cycles) noexcept
 {
     while (cycles > 0)
     {
-        const bool visibleLine = ly_ < VisibleLines;
         unsigned boundary = DotsPerLine;
-        if (visibleLine && mode_ == 2)
+        const bool lyPending =
+            !ly_incremented_ && ly_ < TotalLines - 1 && dots_ < LyIncrementDot;
+        if (lyPending)
         {
-            boundary = Mode2End;
-        }
-        else if (visibleLine && mode_ == 3)
-        {
-            boundary = mode3_end_;
+            boundary = std::min(boundary, LyIncrementDot);
         }
 
-        const unsigned safeBoundary = std::max(boundary, dots_ + 1u);
-        const unsigned remaining = safeBoundary - dots_;
-        const unsigned step = std::min(cycles, remaining);
-        dots_ += step;
-        cycles -= step;
+        const bool visibleLine = ly_ < VisibleLines;
+        if (visibleLine && mode_ == 2 && dots_ < Mode2End)
+        {
+            boundary = std::min(boundary, Mode2End);
+        }
+        else if (visibleLine && mode_ == 3 && dots_ < mode3_end_)
+        {
+            boundary = std::min(boundary, mode3_end_);
+        }
+        else if (visibleLine && mode_ == 0 && first_line_after_enable_ &&
+                 dots_ < Mode2End)
+        {
+            boundary = std::min(boundary, Mode2End);
+        }
 
-        if (visibleLine && mode_ == 2 && dots_ >= Mode2End)
+        unsigned step = 0;
+        if (boundary > dots_)
+        {
+            step = std::min(cycles, boundary - dots_);
+            dots_ += step;
+            cycles -= step;
+        }
+
+        bool processed = false;
+        if (!ly_incremented_ && ly_ < TotalLines - 1 && dots_ >= LyIncrementDot)
+        {
+            AdvanceLy();
+            processed = true;
+        }
+
+        if (dots_ >= DotsPerLine)
+        {
+            EndScanline();
+            continue;
+        }
+
+        if (ly_ < VisibleLines && mode_ == 2 && dots_ >= Mode2End)
         {
             StartScanline();
             SetMode(3);
+            processed = true;
         }
-        else if (visibleLine && mode_ == 3)
+        else if (ly_ < VisibleLines && mode_ == 0 && first_line_after_enable_ &&
+                 dots_ >= Mode2End)
+        {
+            StartScanline();
+            SetMode(3);
+            first_line_after_enable_ = false;
+            processed = true;
+        }
+        else if (ly_ < VisibleLines && mode_ == 3 && dots_ >= mode3_end_)
         {
             RenderPixelsUntil(dots_ - Mode2End);
-            if (dots_ >= mode3_end_)
+            while (next_pixel_ < ScreenWidth)
             {
-                if (window_shown_this_line_)
-                {
-                    ++window_line_;
-                    window_shown_this_line_ = false;
-                }
-                SetMode(0);
+                RenderNextPixel();
+                ++next_pixel_;
             }
+            if (window_shown_this_line_)
+            {
+                ++window_line_;
+                window_shown_this_line_ = false;
+            }
+            SetMode(0);
+            processed = true;
         }
-        else if (dots_ >= DotsPerLine)
+
+        if (mode_ == 3 && ly_ < VisibleLines)
         {
-            EndScanline();
+            const unsigned elapsed = dots_ > Mode2End ? dots_ - Mode2End : 0u;
+            RenderPixelsUntil(elapsed);
+        }
+
+        if (step == 0 && !processed)
+        {
+            break;
         }
     }
+}
+
+void PPU::AdvanceLy() noexcept
+{
+    ly_incremented_ = true;
+    if (ly_ < TotalLines - 1)
+    {
+        ly_ = static_cast<Byte>(ly_ + 1);
+    }
+    // The LY register advances one M-cycle before the mode 2 transition, and
+    // the LY=LYC comparator result is not republished until the line start.
+    lyc_coincidence_ = false;
+    UpdateStatLine();
 }
 
 void PPU::EndScanline() noexcept
 {
     using enum Interrupt;
 
+    const bool wasIncremented = ly_incremented_;
+    ly_incremented_ = false;
     dots_ = 0;
 
-    if (ly_ + 1 == VisibleLines)
+    // Line 153 is the only scanline whose LY value was not advanced at dot
+    // 452; reaching its end starts a new frame.
+    if (ly_ == TotalLines - 1 && !wasIncremented)
     {
-        ly_ = VisibleLines;
+        ly_ = 0;
+        window_line_ = 0;
+        lyc_coincidence_ = (ly_ == lyc_);
+        SetMode(2);
+        return;
+    }
+
+    if (ly_ == VisibleLines && wasIncremented)
+    {
+        // Line 143 ended: enter VBlank.
         lyc_coincidence_ = (ly_ == lyc_);
         frame_complete_ = true;
-        memory_.RequestInterrupt(VBlank);
         mode_ = 1;
-        UpdateStatLine();
+        memory_.RequestInterrupt(VBlank);
+        // DMG quirk: enabling the mode 2 OAM STAT source also raises the STAT
+        // interrupt at the start of VBlank (line 144).
+        UpdateStatLine(true);
+        UpdateStatLine(false);
         return;
     }
 
-    if (ly_ + 1 < TotalLines)
+    if (ly_ < VisibleLines)
     {
-        ++ly_;
         lyc_coincidence_ = (ly_ == lyc_);
-        if (ly_ < VisibleLines)
-        {
-            mode_ = 2;
-        }
-        UpdateStatLine();
+        SetMode(2);
         return;
     }
 
-    // Line 153 -> line 0: start of a new frame.
-    ly_ = 0;
-    window_line_ = 0;
+    // VBlank scanlines 144-152 (and the start of line 153).
     lyc_coincidence_ = (ly_ == lyc_);
-    mode_ = 2;
+    mode_ = 1;
     UpdateStatLine();
 }
 
@@ -201,7 +275,7 @@ void PPU::UpdateCoincidence() noexcept
     UpdateStatLine();
 }
 
-void PPU::UpdateStatLine() noexcept
+void PPU::UpdateStatLine(bool mode2Pulse) noexcept
 {
     // Shared, edge-triggered STAT interrupt line. A rising edge requests one
     // LCD STAT interrupt. Recomputing the line while it is already high (for
@@ -211,7 +285,7 @@ void PPU::UpdateStatLine() noexcept
         LcdEnabled() &&
         (((mode_ == 0) && (stat_ & StatHBlankInt) != 0) ||
          ((mode_ == 1) && (stat_ & StatVBlankInt) != 0) ||
-         ((mode_ == 2) && (stat_ & StatOamInt) != 0) ||
+         (((mode_ == 2) || mode2Pulse) && (stat_ & StatOamInt) != 0) ||
          (lyc_coincidence_ && (stat_ & StatLycInt) != 0));
 
     if (condition && !stat_line_)
@@ -278,6 +352,119 @@ void PPU::SelectSpritesForLine(Byte line) noexcept
     }
 }
 
+unsigned PPU::ComputeSpritePenalty() const noexcept
+{
+    // Each visible OBJ first pays a 6-dot tile fetch. The first OBJ touching a
+    // given BG/window tile also waits for that tile's ongoing BG fetch to
+    // finish: (pixels right of the OBJ's leftmost pixel) - 2 dots.
+    // The constant 3-dot offset accounts for the DMG PPU/CPU dot phase.
+    struct TimingSprite
+    {
+        int x = 0;
+        unsigned oamIndex = 0;
+    };
+
+    std::array<TimingSprite, MaxSpritesPerLine> sprites{};
+    std::size_t count = 0;
+    for (std::size_t i = 0; i < selected_sprite_count_; ++i)
+    {
+        if (selected_sprites_[i].x >= 168)
+        {
+            continue;
+        }
+        sprites[count].x = static_cast<int>(selected_sprites_[i].x);
+        sprites[count].oamIndex = selected_sprites_[i].oamIndex;
+        ++count;
+    }
+    if (count == 0)
+    {
+        return 0;
+    }
+
+    std::sort(sprites.begin(), sprites.begin() + static_cast<std::ptrdiff_t>(count),
+              [](const TimingSprite &a, const TimingSprite &b) noexcept {
+                  if (a.x != b.x)
+                  {
+                      return a.x < b.x;
+                  }
+                  return a.oamIndex < b.oamIndex;
+              });
+
+    struct TileId
+    {
+        int tile = 0;
+        bool window = false;
+    };
+    std::array<TileId, MaxSpritesPerLine> considered{};
+    std::size_t consideredCount = 0;
+    unsigned penalty = 0;
+
+    const bool bgEnabled = (lcdc_ & LcdcBgEnable) != 0;
+    const bool windowOnLine = bgEnabled && (lcdc_ & LcdcWindowEnable) != 0 &&
+                              ly_ >= wy_ && wx_ <= 166;
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        penalty += Mode3SpritePenaltyDots;
+        const int screenX = sprites[i].x - 8;
+        int coordinate = 0;
+        bool isWindow = false;
+        if (windowOnLine && screenX + 7 >= static_cast<int>(wx_))
+        {
+            isWindow = true;
+            coordinate = screenX + 7 - static_cast<int>(wx_);
+        }
+        else
+        {
+            coordinate = screenX + static_cast<int>(scx_);
+        }
+        int tile = coordinate / 8;
+        int offset = coordinate % 8;
+        if (offset < 0)
+        {
+            offset += 8;
+            --tile;
+        }
+
+        bool alreadyConsidered = false;
+        for (std::size_t j = 0; j < consideredCount; ++j)
+        {
+            if (considered[j].tile == tile && considered[j].window == isWindow)
+            {
+                alreadyConsidered = true;
+                break;
+            }
+        }
+        if (!alreadyConsidered)
+        {
+            considered[consideredCount++] = TileId{tile, isWindow};
+            int tileDelay = 0;
+            if (sprites[i].x == 0)
+            {
+                tileDelay = 5;
+            }
+            else
+            {
+                tileDelay = (7 - offset) - 2;
+                if (tileDelay < 0)
+                {
+                    tileDelay = 0;
+                }
+            }
+            penalty += static_cast<unsigned>(tileDelay);
+        }
+    }
+
+    if (penalty > Mode3SpriteTilePenaltyOffset)
+    {
+        penalty -= Mode3SpriteTilePenaltyOffset;
+    }
+    else
+    {
+        penalty = 0;
+    }
+    return penalty;
+}
+
 void PPU::StartScanline() noexcept
 {
     render_line_ = ly_;
@@ -287,10 +474,8 @@ void PPU::StartScanline() noexcept
 
     const unsigned fineScroll = scx_ & Mode3FineScrollMax;
     const bool spritesEnabled = (lcdc_ & LcdcSpriteEnable) != 0;
-    const unsigned penalizedSprites =
-        spritesEnabled ? static_cast<unsigned>(selected_sprite_count_) : 0u;
-    mode3_end_ = Mode2End + Mode3BaseDots + fineScroll +
-                 penalizedSprites * Mode3SpritePenaltyDots;
+    const unsigned spritePenalty = spritesEnabled ? ComputeSpritePenalty() : 0u;
+    mode3_end_ = Mode2End + Mode3BaseDots + fineScroll + spritePenalty;
 
     // Schedule each pixel within mode 3. Pixels normally take one dot each
     // after the initial 12-dot fetch; the SCX fine offset delays the stream,
@@ -466,6 +651,8 @@ void PPU::WriteRegister(Word address, Byte value) noexcept
             mode_ = 0;
             window_line_ = 0;
             // The LY=LYC comparison flag is retained while the LCD is off.
+            first_line_after_enable_ = false;
+            ly_incremented_ = false;
             selected_sprite_count_ = 0;
             next_pixel_ = 0;
             window_shown_this_line_ = false;
@@ -478,11 +665,15 @@ void PPU::WriteRegister(Word address, Byte value) noexcept
             dots_ = 0;
             window_line_ = 0;
             frame_complete_ = false;
+            first_line_after_enable_ = true;
+            ly_incremented_ = false;
             selected_sprite_count_ = 0;
             next_pixel_ = 0;
             window_shown_this_line_ = false;
             lyc_coincidence_ = (ly_ == lyc_);
-            mode_ = 2;
+            // The first scanline after enabling the LCD starts in mode 0 and
+            // moves directly to mode 3 at dot 80.
+            mode_ = 0;
             // If the comparison flag was already set and stays set across the
             // LCD off/on cycle, the LYC STAT source does not create a rising
             // edge (STAT blocking).
@@ -559,6 +750,8 @@ PpuState PPU::CaptureState() const noexcept
     state.frame_complete = frame_complete_;
     state.lyc_coincidence = lyc_coincidence_;
     state.stat_line = stat_line_;
+    state.first_line_after_enable = first_line_after_enable_;
+    state.ly_incremented = ly_incremented_;
     state.selected_sprite_count = static_cast<std::uint32_t>(selected_sprite_count_);
     for (std::size_t i = 0; i < selected_sprites_.size(); ++i)
     {
@@ -600,6 +793,8 @@ void PPU::RestoreState(const PpuState &state) noexcept
     frame_complete_ = state.frame_complete;
     lyc_coincidence_ = state.lyc_coincidence;
     stat_line_ = state.stat_line;
+    first_line_after_enable_ = state.first_line_after_enable;
+    ly_incremented_ = state.ly_incremented;
     selected_sprite_count_ = static_cast<std::size_t>(state.selected_sprite_count);
     for (std::size_t i = 0; i < selected_sprites_.size(); ++i)
     {

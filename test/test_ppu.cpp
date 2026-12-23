@@ -255,7 +255,8 @@ void TestTimingAndVBlank()
         CHECK_EQ(ppu.Ly(), 0);
         ppu.Tick(203);
         CHECK_EQ(ppu.Mode(), 0);
-        CHECK_EQ(ppu.Ly(), 0);
+        // LY advances one M-cycle before the scanline's mode 2 starts.
+        CHECK_EQ(ppu.Ly(), 1);
         ppu.Tick(1);
         CHECK_EQ(ppu.Mode(), 2);
         CHECK_EQ(ppu.Ly(), 1);
@@ -360,7 +361,8 @@ void TestLcdDisableAndReenable()
     ppu.WriteRegister(0xFF40, LcdcEnable | LcdcUnsignedTileData | LcdcBg);
     CHECK(ppu.LcdEnabled());
     CHECK_EQ(ppu.Ly(), 0);
-    CHECK_EQ(ppu.Mode(), 2);
+    // The first scanline after enabling the LCD starts in mode 0.
+    CHECK_EQ(ppu.Mode(), 0);
     ppu.Tick(80);
     CHECK_EQ(ppu.Mode(), 3);
     ppu.Tick(172);
@@ -1123,8 +1125,13 @@ void TestStatBlockingAndEdges()
         CHECK(!ppu.StatLine());
         CHECK_EQ(mem.lcdStatInterrupts, 1);
 
-        // Re-enabling the LCD recomputes the line (Mode 2 + OAM bit at LY=0).
+        // Re-enabling the LCD starts in mode 0 for the first scanline, so the
+        // mode 2 source stays inactive until the next line begins.
         ppu.WriteRegister(0xFF40, LcdcEnable | LcdcBg | LcdcUnsignedTileData);
+        CHECK(!ppu.StatLine());
+        CHECK_EQ(mem.lcdStatInterrupts, 1);
+        ppu.Tick(456);
+        CHECK_EQ(ppu.Mode(), 2);
         CHECK(ppu.StatLine());
         CHECK_EQ(mem.lcdStatInterrupts, 2);
     }
@@ -1189,10 +1196,10 @@ void TestVariableMode3Duration()
         CHECK_EQ(ppu.Mode(), 0);
         CHECK_EQ(ppu.Ly(), 0);
 
-        // Total line length stays 456 dots.
+        // Total line length stays 456 dots; LY advances 4 dots early.
         ppu.Tick(198);
         CHECK_EQ(ppu.Mode(), 0);
-        CHECK_EQ(ppu.Ly(), 0);
+        CHECK_EQ(ppu.Ly(), 1);
         ppu.Tick(1);
         CHECK_EQ(ppu.Mode(), 2);
         CHECK_EQ(ppu.Ly(), 1);
@@ -1218,7 +1225,9 @@ void TestVariableMode3Duration()
     }
 
     {
-        // Each sprite selected for the line adds a 6-dot fetch penalty.
+        // An on-screen sprite incurs a 6-dot fetch penalty plus the BG fetch
+        // wait for its tile (5 dots for an aligned tile), less the 3-dot DMG
+        // phase adjustment: 172 + (6 + 5 - 3) = 180 dots.
         FakePpuMemory mem;
         PPU ppu(mem);
         ppu.Reset();
@@ -1227,11 +1236,11 @@ void TestVariableMode3Duration()
 
         ppu.Tick(80);
         CHECK_EQ(ppu.Mode(), 3);
-        ppu.Tick(177); // 172 + 6 = 178
+        ppu.Tick(179); // 172 + 8 = 180
         CHECK_EQ(ppu.Mode(), 3);
         ppu.Tick(1);
         CHECK_EQ(ppu.Mode(), 0);
-        ppu.Tick(456 - 80 - 178);
+        ppu.Tick(456 - 80 - 180);
         CHECK_EQ(ppu.Mode(), 2);
         CHECK_EQ(ppu.Ly(), 1);
 
@@ -1243,7 +1252,8 @@ void TestVariableMode3Duration()
 
         ppu.Tick(80);
         CHECK_EQ(ppu.Mode(), 3);
-        ppu.Tick(189); // 172 + 18 = 190
+        // Three separate tiles each add 8 dots: 172 + 30 = 202 dots.
+        ppu.Tick(201);
         CHECK_EQ(ppu.Mode(), 3);
         ppu.Tick(1);
         CHECK_EQ(ppu.Mode(), 0);

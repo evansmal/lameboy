@@ -54,7 +54,49 @@ public:
     [[nodiscard]] Byte StatRegister() const noexcept { return stat_; }
     [[nodiscard]] bool BlocksCpuOamAccess() const noexcept
     {
-        return LcdEnabled() && (mode_ == 2 || mode_ == 3);
+        if (!LcdEnabled())
+        {
+            return false;
+        }
+        if (mode_ == 2 || mode_ == 3)
+        {
+            return true;
+        }
+        // OAM reads are already blocked during the M-cycle before mode 2
+        // starts, while LY has advanced but the reported mode is still 0.
+        return mode_ == 0 && ly_incremented_ && ly_ < VisibleLines;
+    }
+    // On DMG, OAM writes are allowed during the final M-cycle of mode 2
+    // (the OAM scan completes just before mode 3 begins).
+    [[nodiscard]] bool BlocksCpuOamWriteAccess() const noexcept
+    {
+        if (!LcdEnabled())
+        {
+            return false;
+        }
+        if (mode_ == 3)
+        {
+            return true;
+        }
+        return mode_ == 2 && dots_ + 4 < Mode2End;
+    }
+    [[nodiscard]] bool BlocksCpuVramAccess() const noexcept
+    {
+        if (!LcdEnabled())
+        {
+            return false;
+        }
+        if (mode_ == 3)
+        {
+            return true;
+        }
+        // On DMG, VRAM reads are blocked during the final M-cycle of mode 2,
+        // while VRAM writes remain allowed until mode 3 starts.
+        return mode_ == 2 && dots_ + 4 >= Mode2End;
+    }
+    [[nodiscard]] bool BlocksCpuVramWriteAccess() const noexcept
+    {
+        return LcdEnabled() && mode_ == 3;
     }
     [[nodiscard]] bool StatLine() const noexcept { return stat_line_; }
 
@@ -64,15 +106,18 @@ public:
 private:
     static constexpr unsigned DotsPerLine = 456;
     // Mode 2 is fixed at 80 dots. Mode 3 is modelled as 12 initial fetch dots
-    // plus 160 pixel dots, plus (SCX & 7) fine-scroll dots and 6 dots of
-    // sprite-fetch penalty per sprite selected for the scanline:
-    //   mode3 = 172 + (SCX & 7) + 6 * selected_sprites
+    // plus 160 pixel dots, plus (SCX & 7) fine-scroll dots and per-OBJ fetch
+    // and BG-fetch-wait penalties (see ComputeSpritePenalty):
+    //   mode3 = 172 + (SCX & 7) + obj_penalties
     // Mode 0 fills the remainder of the 456-dot scanline.
     static constexpr unsigned Mode2End = 80;
+    // LY advances one M-cycle (4 dots) before the end of every scanline.
+    static constexpr unsigned LyIncrementDot = 452;
     static constexpr unsigned Mode3BaseDots = 172;
     static constexpr unsigned Mode3InitialFetchDots = 12;
     static constexpr unsigned Mode3FineScrollMax = 7;
     static constexpr unsigned Mode3SpritePenaltyDots = 6;
+    static constexpr unsigned Mode3SpriteTilePenaltyOffset = 3;
     static constexpr Byte VisibleLines = 144;
     static constexpr Byte TotalLines = 154;
     static constexpr std::size_t MaxSpritesPerLine = 10;
@@ -90,12 +135,14 @@ private:
 
     void SetMode(Byte mode) noexcept;
     void UpdateCoincidence() noexcept;
-    void UpdateStatLine() noexcept;
+    void UpdateStatLine(bool mode2Pulse = false) noexcept;
     void AdvanceDots(unsigned cycles) noexcept;
     void EndScanline() noexcept;
+    void AdvanceLy() noexcept;
 
     void StartScanline() noexcept;
     void SelectSpritesForLine(Byte line) noexcept;
+    [[nodiscard]] unsigned ComputeSpritePenalty() const noexcept;
     void RenderNextPixel() noexcept;
     void RenderPixelsUntil(unsigned elapsed) noexcept;
     [[nodiscard]] Word TileDataAddress(Byte tile, Byte row) const noexcept;
@@ -123,6 +170,11 @@ private:
     bool frame_complete_ = false;
     bool lyc_coincidence_ = false;
     bool stat_line_ = false;
+    // When enabled from the LCD-off state the first scanline starts in mode 0
+    // (rather than mode 2) and moves straight to mode 3 at dot 80.
+    bool first_line_after_enable_ = false;
+    // Tracks the early LY increment at dot 452 of the current scanline.
+    bool ly_incremented_ = false;
 
     // Incremental mode 3 rendering state.
     std::array<SelectedSprite, MaxSpritesPerLine> selected_sprites_{};
