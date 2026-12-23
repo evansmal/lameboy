@@ -479,6 +479,8 @@ std::vector<Byte> SerializeState(const SystemState &state)
         payload.WriteBool(ppu.frame_complete);
         payload.WriteBool(ppu.lyc_coincidence);
         payload.WriteBool(ppu.stat_line);
+        payload.WriteBool(ppu.first_line_after_enable);
+        payload.WriteBool(ppu.ly_incremented);
         payload.WriteU32(ppu.selected_sprite_count);
         for (const PpuSpriteState &sprite : ppu.selected_sprites)
         {
@@ -749,6 +751,8 @@ DeserializeState(std::span<const Byte> data)
             ppu.frame_complete = section.ReadBool();
             ppu.lyc_coincidence = section.ReadBool();
             ppu.stat_line = section.ReadBool();
+            ppu.first_line_after_enable = section.ReadBool();
+            ppu.ly_incremented = section.ReadBool();
             ppu.selected_sprite_count = section.ReadU32();
             for (PpuSpriteState &sprite : ppu.selected_sprites)
             {

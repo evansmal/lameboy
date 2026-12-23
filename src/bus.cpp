@@ -111,6 +111,10 @@ Byte Bus::Read(Word address) noexcept
     }
     if (address <= kVramEnd)
     {
+        if (ppu_.BlocksCpuVramAccess())
+        {
+            return 0xFF;
+        }
         return vram_[address - kVramStart];
     }
     if (address <= kCartRamEnd)
@@ -157,7 +161,10 @@ void Bus::Write(Word address, Byte value) noexcept
     }
     if (address <= kVramEnd)
     {
-        vram_[address - kVramStart] = value;
+        if (!ppu_.BlocksCpuVramWriteAccess())
+        {
+            vram_[address - kVramStart] = value;
+        }
         return;
     }
     if (address <= kCartRamEnd)
@@ -178,9 +185,10 @@ void Bus::Write(Word address, Byte value) noexcept
     if (address <= kOamEnd)
     {
         // DMG OAM access restrictions: writes during mode 2/3 or OAM DMA are
-        // ignored. The separate DMG OAM row-corruption side effect is not
-        // modelled.
-        if (CpuOamBlocked())
+        // ignored, except that the final M-cycle of mode 2 permits writes.
+        // The separate DMG OAM row-corruption side effect is not modelled.
+        if ((dma_active_ && !dma_startup_accessible_) ||
+            ppu_.BlocksCpuOamWriteAccess())
         {
             return;
         }
