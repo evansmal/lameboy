@@ -1,5 +1,6 @@
 #pragma once
 
+#include <bitset>
 #include <functional>
 
 #include "types.hpp"
@@ -21,22 +22,23 @@ class Joypad
 public:
     std::function<void()> on_interrupt;
 
-    Joypad();
+    Joypad() noexcept;
 
-    void Reset();
+    void Reset() noexcept;
 
     // Memory-mapped register FF00.
-    Byte Read() const;
-    void Write(Byte value);
+    [[nodiscard]] Byte Read() const noexcept;
+    void Write(Byte value) noexcept;
 
-    void SetButton(Button button, bool pressed);
-    [[nodiscard]] bool IsPressed(Button button) const;
+    void SetButton(Button button, bool pressed) noexcept;
+    [[nodiscard]] bool IsPressed(Button button) const noexcept;
 
 private:
-    [[nodiscard]] Byte SelectedLines() const;
-    void UpdateInterrupt();
+    [[nodiscard]] Byte PressedMask() const noexcept;
+    [[nodiscard]] Byte SelectedLines() const noexcept;
+    void UpdateInterrupt() noexcept;
 
     Byte select_ = 0x30;
-    Byte pressed_ = 0;
+    std::bitset<8> pressed_{};
     bool previous_low_ = false;
 };

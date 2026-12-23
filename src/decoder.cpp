@@ -1,42 +1,45 @@
 #include "decoder.hpp"
 
-#include <map>
+#include "print.h"
 
-InstructionDescription GetDescription(Byte opcode)
+#include <algorithm>
+#include <format>
+#include <stdexcept>
+
+const InstructionDescription &GetDescription(Byte opcode)
 {
-    if (INSTRUCTION_REGISTRY.contains(opcode))
-    {
-        const auto &description = INSTRUCTION_REGISTRY.at(opcode);
-        return description;
-    }
-    else
-    {
-        throw std::runtime_error("Could not find instruction code " + ToHex(opcode) +
-                                 " in the registry");
-    }
+    return InstructionTable.at(opcode);
 }
 
-Instruction Decode(Byte const *const buffer)
+Instruction Decode(std::span<const Byte> buffer)
 {
-    const Byte opcode = buffer[0];
-    const auto description = GetDescription(opcode);
-    std::array<Byte, MAX_OPERANDS> operands{};
-    for (int i = 1; i < description.length; i++)
+    if (buffer.empty())
     {
-        operands[i] = buffer[i];
+        throw std::invalid_argument("Cannot decode an instruction from an empty buffer");
     }
-    return {opcode, operands};
+
+    const Byte opcode = buffer.front();
+    const InstructionDescription &description = GetDescription(opcode);
+    if (description.length < 1 || buffer.size() < description.length)
+    {
+        throw std::out_of_range(
+            std::format("Instruction {} requires {} bytes but only {} are available", ToHex(opcode),
+                        description.length, buffer.size()));
+    }
+
+    Instruction instruction{.opcode = opcode};
+    const std::size_t operand_count = description.length - 1;
+    std::ranges::copy(buffer.subspan(1, operand_count), instruction.operands.begin());
+    return instruction;
 }
 
 std::string ToString(const Instruction &instruction)
 {
-    const auto desc = GetDescription(instruction.opcode);
-    std::stringstream ss;
-    ss << "[" << desc.name << "] ";
-    ss << std::setfill('0') << std::setw(2) << std::hex << int(instruction.opcode) << " ";
-    for (int i = 0; i < desc.length - 1; i++)
+    const InstructionDescription &description = GetDescription(instruction.opcode);
+    std::string result = std::format("[{}] {:02x}", description.name, instruction.opcode);
+    for (std::size_t i = 0; i + 1 < description.length; ++i)
     {
-        ss << int(instruction.operands[i]) << " ";
+        result += std::format(" {:02x}", instruction.operands[i]);
     }
-    return ss.str();
+    return result;
 }

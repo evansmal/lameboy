@@ -1,35 +1,32 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
+#include <span>
 #include <string>
+#include <string_view>
 
-#include "print.h"
 #include "types.hpp"
-
 
 struct InstructionDescription
 {
     Byte opcode;
-    std::string name;
-    uint16_t length;
-    uint16_t cycles;
+    std::string_view name;
+    std::uint8_t length;
+    std::uint16_t cycles;
 };
 
 #include "instructions.hpp"
 
-const unsigned int MAX_OPERANDS = 16;
-
-using Operands = std::array<Byte, MAX_OPERANDS>;
+constexpr unsigned int MaxOperands = 2;
+using Operands = std::array<Byte, MaxOperands>;
 
 struct Instruction
 {
-    Byte opcode;
-    Operands operands;
+    Byte opcode = 0;
+    Operands operands{};
 };
 
-InstructionDescription GetDescription(Byte opcode);
-
-Instruction Decode(Byte const *const buffer);
-
-std::string ToString(const Instruction &instruction);
-
+[[nodiscard]] const InstructionDescription &GetDescription(Byte opcode);
+[[nodiscard]] Instruction Decode(std::span<const Byte> buffer);
+[[nodiscard]] std::string ToString(const Instruction &instruction);

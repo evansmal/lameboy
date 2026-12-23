@@ -9,12 +9,14 @@ System::System(Cartridge cartridge)
     Reset();
 }
 
-void System::Reset()
+void System::Reset() noexcept
 {
+    bus_.Reset();
     cpu_.Reset();
+    instruction_count_ = 0;
 }
 
-unsigned System::Step()
+unsigned System::Step() noexcept
 {
     const unsigned cycles = cpu_.Step(bus_);
     bus_.Tick(cycles);
@@ -24,18 +26,18 @@ unsigned System::Step()
 
 void System::RunFrame()
 {
-    auto &ppu = bus_.GetPPU();
+    PPU &ppu = bus_.GetPPU();
     ppu.ClearFrameComplete();
     while (!ppu.FrameComplete())
     {
-        Step();
+        static_cast<void>(Step());
     }
     ppu.ClearFrameComplete();
 }
 
 void System::RunFrames(unsigned count)
 {
-    for (unsigned i = 0; i < count; ++i)
+    for (unsigned frame = 0; frame < count; ++frame)
     {
         RunFrame();
     }

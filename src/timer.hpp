@@ -9,26 +9,26 @@ class Timer
 public:
     std::function<void()> on_interrupt;
 
-    Timer();
+    Timer() noexcept;
 
-    void Reset();
-    void Tick(unsigned cycles);
+    void Reset() noexcept;
+    void Tick(unsigned cycles) noexcept;
 
     // Memory-mapped registers FF04-FF07.
-    Byte Read(Word address) const;
-    void Write(Word address, Byte value);
+    [[nodiscard]] Byte Read(Word address) const noexcept;
+    void Write(Word address, Byte value) noexcept;
 
-    [[nodiscard]] Byte Divider() const { return static_cast<Byte>(divider_ >> 8); }
-    [[nodiscard]] Byte Counter() const { return tima_; }
-    [[nodiscard]] Byte Modulo() const { return tma_; }
-    [[nodiscard]] Byte Control() const { return tac_; }
+    [[nodiscard]] Byte Divider() const noexcept { return static_cast<Byte>(divider_ >> 8); }
+    [[nodiscard]] Byte Counter() const noexcept { return tima_; }
+    [[nodiscard]] Byte Modulo() const noexcept { return tma_; }
+    [[nodiscard]] Byte Control() const noexcept { return tac_; }
 
 private:
-    void IncrementCounter();
+    [[nodiscard]] bool SelectedLine() const noexcept;
+    void IncrementCounter() noexcept;
 
     Word divider_ = 0;
     Byte tima_ = 0;
     Byte tma_ = 0;
     Byte tac_ = 0;
-    unsigned overflow_delay_ = 0;
 };

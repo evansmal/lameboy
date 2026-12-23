@@ -1,12 +1,21 @@
 #include <algorithm>
+#include <array>
+#include <charconv>
+#include <chrono>
 #include <cctype>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
+#include <format>
 #include <fstream>
-#include <iostream>
+#include <iterator>
 #include <optional>
+#include <print>
+#include <stdexcept>
 #include <string>
+#include <string_view>
+#include <thread>
+#include <utility>
 #include <vector>
 
 #include "cartridge.hpp"
@@ -16,10 +25,22 @@
 #include "ppu.hpp"
 #include "print.h"
 #include "system.hpp"
+#include "terminal.hpp"
 #include "types.hpp"
 
 namespace
 {
+
+constexpr std::string_view kUsage = R"(Usage: lameboy <rom_filepath> [options]
+  --frames N          Run N frames (default: 600)
+  --dump FILE         Write the final framebuffer as a PPM image
+  --trace             Print decoded instructions as they execute
+  --serial            Print bytes written to the serial port
+  --interactive       Play in the terminal at ~60fps (q to quit)
+  --press FRAME:BTN   Press a button for 5 frames (btn: a, b, start,
+                      select, up, down, left, right)
+  --help              Show this message
+)";
 
 struct PressEvent
 {
@@ -34,42 +55,52 @@ struct Options
     std::optional<std::string> dump_path;
     bool trace = false;
     bool show_serial = false;
+    bool interactive = false;
+    bool show_help = false;
     std::vector<PressEvent> presses;
 };
 
 void PrintUsage()
 {
-    std::cout << "Usage: lameboy <rom_filepath> [options]\n"
-              << "  --frames N          Run N frames (default: 600)\n"
-              << "  --dump FILE         Write the final framebuffer as a PPM image\n"
-              << "  --trace             Print decoded instructions as they execute\n"
-              << "  --serial            Print bytes written to the serial port\n"
-              << "  --press FRAME:BTN   Press a button for 5 frames (btn: a, b, start,\n"
-              << "                      select, up, down, left, right)\n"
-              << "  --help              Show this message\n";
+    std::print("{}", kUsage);
 }
 
-std::optional<Button> ParseButton(const std::string &name)
+[[nodiscard]] std::optional<unsigned> ParseUnsigned(std::string_view text)
 {
-    std::string lower = name;
-    std::transform(lower.begin(), lower.end(), lower.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    if (lower == "right")
-        return Button::Right;
-    if (lower == "left")
-        return Button::Left;
-    if (lower == "up")
-        return Button::Up;
-    if (lower == "down")
-        return Button::Down;
-    if (lower == "a")
-        return Button::A;
-    if (lower == "b")
-        return Button::B;
-    if (lower == "select")
-        return Button::Select;
-    if (lower == "start")
-        return Button::Start;
+    unsigned value = 0;
+    const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
+    if (error != std::errc{} || end != text.data() + text.size())
+    {
+        return std::nullopt;
+    }
+    return value;
+}
+
+[[nodiscard]] std::optional<Button> ParseButton(std::string_view name)
+{
+    constexpr std::array<std::pair<std::string_view, Button>, 8> kButtons{{
+        {"right", Button::Right},
+        {"left", Button::Left},
+        {"up", Button::Up},
+        {"down", Button::Down},
+        {"a", Button::A},
+        {"b", Button::B},
+        {"select", Button::Select},
+        {"start", Button::Start},
+    }};
+
+    std::string lower;
+    lower.reserve(name.size());
+    std::ranges::transform(name, std::back_inserter(lower),
+                           [](unsigned char character) { return static_cast<char>(std::tolower(character)); });
+
+    for (const auto &[button_name, button] : kButtons)
+    {
+        if (lower == button_name)
+        {
+            return button;
+        }
+    }
     return std::nullopt;
 }
 
@@ -83,26 +114,32 @@ bool ParseArgs(int argc, char **argv, Options &options)
 
     for (int i = 1; i < argc; ++i)
     {
-        const std::string arg = argv[i];
+        const std::string_view arg = argv[i];
         if (arg == "--help" || arg == "-h")
         {
-            PrintUsage();
-            std::exit(EXIT_SUCCESS);
+            options.show_help = true;
+            return true;
         }
-        else if (arg == "--frames")
+        if (arg == "--frames")
         {
             if (i + 1 >= argc)
             {
-                std::cerr << "--frames requires a value\n";
+                std::println(stderr, "--frames requires a value");
                 return false;
             }
-            options.frames = static_cast<unsigned>(std::stoul(argv[++i]));
+            const auto frames = ParseUnsigned(argv[++i]);
+            if (!frames)
+            {
+                std::println(stderr, "Invalid frame count: {}", argv[i]);
+                return false;
+            }
+            options.frames = *frames;
         }
         else if (arg == "--dump")
         {
             if (i + 1 >= argc)
             {
-                std::cerr << "--dump requires a path\n";
+                std::println(stderr, "--dump requires a path");
                 return false;
             }
             options.dump_path = argv[++i];
@@ -115,32 +152,36 @@ bool ParseArgs(int argc, char **argv, Options &options)
         {
             options.show_serial = true;
         }
+        else if (arg == "--interactive" || arg == "-i")
+        {
+            options.interactive = true;
+        }
         else if (arg == "--press")
         {
             if (i + 1 >= argc)
             {
-                std::cerr << "--press requires FRAME:BTN\n";
+                std::println(stderr, "--press requires FRAME:BTN");
                 return false;
             }
-            const std::string spec = argv[++i];
+            const std::string_view spec = argv[++i];
             const auto colon = spec.find(':');
-            if (colon == std::string::npos)
+            if (colon == std::string_view::npos)
             {
-                std::cerr << "Invalid --press value: " << spec << "\n";
+                std::println(stderr, "Invalid --press value: {}", spec);
                 return false;
             }
+            const auto frame = ParseUnsigned(spec.substr(0, colon));
             const auto button = ParseButton(spec.substr(colon + 1));
-            if (!button)
+            if (!frame || !button)
             {
-                std::cerr << "Unknown button: " << spec.substr(colon + 1) << "\n";
+                std::println(stderr, "Invalid --press value: {}", spec);
                 return false;
             }
-            options.presses.push_back(
-                {static_cast<unsigned>(std::stoul(spec.substr(0, colon))), *button});
+            options.presses.push_back(PressEvent{*frame, *button});
         }
-        else if (!arg.empty() && arg[0] == '-')
+        else if (!arg.empty() && arg.front() == '-')
         {
-            std::cerr << "Unknown option: " << arg << "\n";
+            std::println(stderr, "Unknown option: {}", arg);
             return false;
         }
         else if (options.rom_path.empty())
@@ -149,54 +190,147 @@ bool ParseArgs(int argc, char **argv, Options &options)
         }
         else
         {
-            std::cerr << "Unexpected argument: " << arg << "\n";
+            std::println(stderr, "Unexpected argument: {}", arg);
             return false;
         }
     }
 
     if (options.rom_path.empty())
     {
-        std::cerr << "Expected path to ROM.\n";
+        std::println(stderr, "Expected path to ROM.");
         PrintUsage();
         return false;
     }
     return true;
 }
 
-void WritePpm(const std::string &path, const PPU::Framebuffer &framebuffer)
+void WritePpm(const std::filesystem::path &path, const PPU::Framebuffer &framebuffer)
 {
     std::ofstream out(path, std::ios::binary);
     if (!out)
     {
-        throw std::runtime_error("Could not open " + path + " for writing");
+        throw std::runtime_error(std::format("Could not open {} for writing", path.string()));
     }
-    out << "P6\n" << PPU::ScreenWidth << " " << PPU::ScreenHeight << "\n255\n";
-    static constexpr Byte Palette[4] = {255, 170, 85, 0};
+
+    out << "P6\n" << PPU::ScreenWidth << ' ' << PPU::ScreenHeight << "\n255\n";
+
+    constexpr std::array<Byte, 4> kPalette{255, 170, 85, 0};
+    std::string buffer;
+    buffer.reserve(framebuffer.size() * 3);
     for (const Byte pixel : framebuffer)
     {
-        const Byte shade = Palette[pixel & 0x3];
-        out.put(static_cast<char>(shade));
-        out.put(static_cast<char>(shade));
-        out.put(static_cast<char>(shade));
+        const char shade = static_cast<char>(kPalette[pixel & 0x3]);
+        buffer.append(3, shade);
     }
+    out.write(buffer.data(), static_cast<std::streamsize>(buffer.size()));
+}
+
+[[nodiscard]] Button KeyToButton(Key key) noexcept
+{
+    switch (key)
+    {
+    case Key::Up:
+        return Button::Up;
+    case Key::Down:
+        return Button::Down;
+    case Key::Left:
+        return Button::Left;
+    case Key::Right:
+        return Button::Right;
+    case Key::A:
+        return Button::A;
+    case Key::B:
+        return Button::B;
+    case Key::Start:
+        return Button::Start;
+    case Key::Select:
+        return Button::Select;
+    case Key::Quit:
+        break;
+    }
+    return Button::A;
+}
+
+void RunInteractive(System &system)
+{
+    Terminal terminal;
+    terminal.Enter();
+
+    Joypad &joypad = system.GetBus().GetJoypad();
+    std::array<int, 8> release_frame{};
+    release_frame.fill(-1);
+
+    constexpr int kHoldFrames = 6;
+    int frame = 0;
+    auto next_frame = std::chrono::steady_clock::now();
+    bool running = true;
+
+    while (running)
+    {
+        for (const Key key : terminal.PollKeys())
+        {
+            if (key == Key::Quit)
+            {
+                running = false;
+                break;
+            }
+            const Button button = KeyToButton(key);
+            joypad.SetButton(button, true);
+            release_frame[std::to_underlying(button)] = frame + kHoldFrames;
+        }
+        if (!running)
+        {
+            break;
+        }
+
+        for (std::size_t i = 0; i < release_frame.size(); ++i)
+        {
+            if (release_frame[i] == frame)
+            {
+                joypad.SetButton(static_cast<Button>(i), false);
+                release_frame[i] = -1;
+            }
+        }
+
+        system.RunFrame();
+        ++frame;
+
+        const std::string status = std::format(
+            "lameboy | frame {} | q:quit  arrows/WASD:move  z:A  x:B  enter:start  backspace:select",
+            frame);
+        terminal.Render(system.GetPPU().GetFramebuffer(), status);
+
+        next_frame += std::chrono::microseconds(16674);
+        const auto now = std::chrono::steady_clock::now();
+        if (next_frame > now)
+        {
+            std::this_thread::sleep_until(next_frame);
+        }
+        else
+        {
+            next_frame = now;
+        }
+    }
+
+    terminal.Restore();
 }
 
 void RunTracedFrame(System &system)
 {
-    auto &ppu = system.GetBus().GetPPU();
+    PPU &ppu = system.GetBus().GetPPU();
     ppu.ClearFrameComplete();
     while (!ppu.FrameComplete())
     {
         const Word pc = system.GetCPU().registers.pc;
         const Byte opcode = system.GetBus().Read(pc);
-        const auto &description = GetDescription(opcode);
-        std::cout << ToHex(pc) << ": " << description.name;
-        for (unsigned i = 1; i < description.length; ++i)
+        const InstructionDescription &description = GetDescription(opcode);
+        std::print("0x{:04x}: {}", pc, description.name);
+        for (std::size_t i = 1; i < description.length; ++i)
         {
-            std::cout << " " << ToHex(system.GetBus().Read(static_cast<Word>(pc + i)));
+            std::print(" {:02x}", system.GetBus().Read(static_cast<Word>(pc + i)));
         }
-        std::cout << "\n";
-        system.Step();
+        std::println("");
+        static_cast<void>(system.Step());
     }
     ppu.ClearFrameComplete();
 }
@@ -210,30 +344,46 @@ int main(int argc, char **argv)
     {
         return EXIT_FAILURE;
     }
+    if (options.show_help)
+    {
+        PrintUsage();
+        return EXIT_SUCCESS;
+    }
 
     if (!std::filesystem::exists(options.rom_path))
     {
-        std::cerr << "ROM does not exist at path " << options.rom_path << "\n";
+        std::println(stderr, "ROM does not exist at path {}", options.rom_path);
         return EXIT_FAILURE;
     }
 
     try
     {
-        Cartridge cartridge = Cartridge::Load(options.rom_path);
-        std::cout << cartridge.GetInfo() << "\n";
+        auto cartridge = Cartridge::Load(options.rom_path);
+        if (!cartridge)
+        {
+            std::println(stderr, "Error: {}", cartridge.error());
+            return EXIT_FAILURE;
+        }
+        std::println("{}", cartridge->GetInfo());
 
-        System system(std::move(cartridge));
-        auto &joypad = system.GetBus().GetJoypad();
+        System system(std::move(*cartridge));
+        Joypad &joypad = system.GetBus().GetJoypad();
+
+        if (options.interactive)
+        {
+            RunInteractive(system);
+            return EXIT_SUCCESS;
+        }
 
         for (unsigned frame = 0; frame < options.frames; ++frame)
         {
-            for (const auto &press : options.presses)
+            for (const PressEvent &press : options.presses)
             {
                 if (press.frame == frame)
                 {
                     joypad.SetButton(press.button, true);
                 }
-                else if (frame >= press.frame + 5 && frame < press.frame + 6)
+                else if (frame == press.frame + 5)
                 {
                     joypad.SetButton(press.button, false);
                 }
@@ -252,19 +402,17 @@ int main(int argc, char **argv)
         if (options.dump_path)
         {
             WritePpm(*options.dump_path, system.GetPPU().GetFramebuffer());
-            std::cout << "Wrote framebuffer to " << *options.dump_path << "\n";
+            std::println("Wrote framebuffer to {}", *options.dump_path);
         }
         if (options.show_serial)
         {
-            std::cout << system.GetBus().SerialOutput();
-            std::cout << std::flush;
+            std::print("{}", system.GetBus().SerialOutput());
         }
-        std::cout << "Ran " << options.frames << " frame(s). PC="
-                  << ToHex(system.GetCPU().registers.pc) << "\n";
+        std::println("Ran {} frame(s). PC={}", options.frames, ToHex(system.GetCPU().registers.pc));
     }
     catch (const std::exception &exception)
     {
-        std::cerr << "Error: " << exception.what() << "\n";
+        std::println(stderr, "Error: {}", exception.what());
         return EXIT_FAILURE;
     }
     return EXIT_SUCCESS;

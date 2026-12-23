@@ -1,24 +1,33 @@
-#include <cartridge.hpp>
-#include <system.hpp>
+#include "cartridge.hpp"
+#include "system.hpp"
 
+#include <cstdlib>
 #include <filesystem>
-#include <iostream>
+#include <print>
 #include <string>
+#include <utility>
 
 void ExecuteTestCase(const std::string &test_dir, const std::string &test_name)
 {
     const std::string test_filepath = test_dir + "/" + test_name;
-    std::cout << "Loading test case: " << test_filepath << std::endl;
+    std::println("Loading test case: {}", test_filepath);
 
     if (!std::filesystem::exists(test_filepath))
     {
-        std::cout << "Test ROM not found, skipping: " << test_filepath << std::endl;
+        std::println("Test ROM not found, skipping: {}", test_filepath);
         return;
     }
 
-    System system(Cartridge::Load(test_filepath));
-    system.RunFrames(1000);
-    std::cout << "Serial output:\n" << system.GetBus().SerialOutput() << std::endl;
+    auto cartridge = Cartridge::Load(test_filepath);
+    if (!cartridge)
+    {
+        std::println("Failed to load test ROM: {}", cartridge.error());
+        std::exit(EXIT_FAILURE);
+    }
+
+    System system(std::move(*cartridge));
+    system.RunFrames(1500);
+    std::print("Serial output:\n{}", system.GetBus().SerialOutput());
 }
 
 int main()

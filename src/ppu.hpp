@@ -1,6 +1,8 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
+#include <span>
 
 #include "types.hpp"
 
@@ -8,9 +10,9 @@ class PpuMemory
 {
 public:
     virtual ~PpuMemory() = default;
-    virtual Byte ReadVram(Word address) = 0;
-    virtual Byte ReadOam(Word address) = 0;
-    virtual void RequestInterrupt(Interrupt interrupt) = 0;
+    virtual Byte ReadVram(Word address) noexcept = 0;
+    virtual Byte ReadOam(Word address) noexcept = 0;
+    virtual void RequestInterrupt(Interrupt interrupt) noexcept = 0;
 };
 
 class PPU
@@ -20,30 +22,55 @@ public:
     static constexpr unsigned ScreenHeight = 144;
     using Framebuffer = std::array<Byte, ScreenWidth * ScreenHeight>;
 
-    explicit PPU(PpuMemory &memory);
+    explicit PPU(PpuMemory &memory) noexcept;
 
-    void Reset();
+    void Reset() noexcept;
 
     // Advance the PPU by `cycles` T-cycles.
-    void Tick(unsigned cycles);
+    void Tick(unsigned cycles) noexcept;
 
     // Memory-mapped registers FF40-FF4B. FF46 (DMA) is handled by Bus.
-    Byte ReadRegister(Word address);
-    void WriteRegister(Word address, Byte value);
+    Byte ReadRegister(Word address) noexcept;
+    void WriteRegister(Word address, Byte value) noexcept;
 
-    [[nodiscard]] bool FrameComplete() const { return frame_complete_; }
-    void ClearFrameComplete() { frame_complete_ = false; }
+    [[nodiscard]] bool FrameComplete() const noexcept { return frame_complete_; }
+    void ClearFrameComplete() noexcept { frame_complete_ = false; }
 
-    [[nodiscard]] const Framebuffer &GetFramebuffer() const { return framebuffer_; }
+    [[nodiscard]] const Framebuffer &GetFramebuffer() const noexcept { return framebuffer_; }
 
-    [[nodiscard]] Byte Ly() const { return ly_; }
-    [[nodiscard]] Byte Mode() const { return mode_; }
-    [[nodiscard]] bool LcdEnabled() const { return (lcdc_ & 0x80) != 0; }
-    [[nodiscard]] Byte Lcdc() const { return lcdc_; }
+    [[nodiscard]] Byte Ly() const noexcept { return ly_; }
+    [[nodiscard]] Byte Mode() const noexcept { return mode_; }
+    [[nodiscard]] bool LcdEnabled() const noexcept { return (lcdc_ & 0x80) != 0; }
+    [[nodiscard]] Byte Lcdc() const noexcept { return lcdc_; }
 
 private:
-    void UpdateMode();
-    void RenderScanline(Byte line);
+    static constexpr unsigned DotsPerLine = 456;
+    static constexpr Byte VisibleLines = 144;
+    static constexpr Byte TotalLines = 154;
+    static constexpr std::size_t MaxSpritesPerLine = 10;
+    static constexpr std::size_t OamEntryCount = 40;
+
+    struct SelectedSprite
+    {
+        Byte x = 0;
+        Byte tile = 0;
+        Byte flags = 0;
+        Byte row = 0;
+        Byte oamIndex = 0;
+    };
+
+    void SetMode(Byte mode) noexcept;
+    void UpdateCoincidence() noexcept;
+    void AdvanceDots(unsigned cycles) noexcept;
+    void EndScanline() noexcept;
+    void RenderScanline(Byte line) noexcept;
+    [[nodiscard]] bool RenderBackgroundAndWindow(Byte line, std::span<Byte, ScreenWidth> row,
+                                                 std::span<Byte, ScreenWidth> bgColors) noexcept;
+    void RenderSprites(Byte line, std::span<Byte, ScreenWidth> row,
+                       std::span<const Byte, ScreenWidth> bgColors) noexcept;
+    [[nodiscard]] Word TileDataAddress(Byte tile, Byte row) const noexcept;
+    [[nodiscard]] Byte FetchTilePixel(Word tileAddress, Byte bit) const noexcept;
+    [[nodiscard]] Byte FetchMapPixel(Byte mapBase, Byte pixelX, Byte pixelY) const noexcept;
 
     PpuMemory &memory_;
     Framebuffer framebuffer_{};
@@ -62,6 +89,7 @@ private:
 
     Byte mode_ = 2;
     unsigned dots_ = 0;
+    Byte window_line_ = 0;
     bool frame_complete_ = false;
     bool lyc_coincidence_ = false;
 };
