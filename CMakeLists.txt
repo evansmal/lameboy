@@ -55,3 +55,34 @@ add_test(NAME bootrom COMMAND test-bootrom)
 
 add_executable(test-mts test/test_mts.cpp)
 target_link_libraries(test-mts PRIVATE liblameboy)
+
+add_executable(test-golden test/test_golden.cpp)
+target_link_libraries(test-golden PRIVATE liblameboy)
+add_test(NAME golden COMMAND test-golden WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+
+option(LAMEBOY_BUILD_FUZZERS "Build libFuzzer fuzzing targets (requires Clang)" OFF)
+if(LAMEBOY_BUILD_FUZZERS)
+    if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        message(FATAL_ERROR "LAMEBOY_BUILD_FUZZERS requires Clang for libFuzzer")
+    endif()
+
+    target_compile_options(
+        liblameboy
+        PUBLIC
+            -fsanitize=fuzzer-no-link,address,undefined
+            -fno-omit-frame-pointer
+            -g
+    )
+    target_link_options(liblameboy PUBLIC -fsanitize=address,undefined)
+
+    add_executable(fuzz-lameboy fuzz/fuzz_lameboy.cpp)
+    target_link_libraries(fuzz-lameboy PRIVATE liblameboy)
+    target_compile_options(
+        fuzz-lameboy
+        PRIVATE
+            -fsanitize=fuzzer,address,undefined
+            -fno-omit-frame-pointer
+            -g
+    )
+    target_link_options(fuzz-lameboy PRIVATE -fsanitize=fuzzer,address,undefined)
+endif()

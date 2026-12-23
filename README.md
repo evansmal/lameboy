@@ -131,7 +131,32 @@ ctest --test-dir build --output-on-failure
 This runs unit tests for the CPU, cartridge (ROM-only, MBC1/MBC2/MBC3/MBC5),
 PPU, timer/joypad, boot ROM loading/execution and the keymap parser, plus an
 integration test that boots Pokemon Blue and plays through Tetris from the
-title screen into gameplay.
+title screen into gameplay. It also runs a golden regression test that compares
+FNV-1a 64-bit hashes of the 160x144 framebuffer for the Tetris title screen,
+Tetris gameplay reached with Start presses, and the Pokemon Blue intro screen
+against hardcoded expected values.
+
+External Blargg CPU conformance ROMs can be downloaded to a cache (not
+committed to the repo) and run against the built emulator with:
+
+```sh
+python3 utils/run_test_roms.py --suite blargg-cpu
+```
+
+Use `--lameboy PATH`, `--cache-dir DIR` and `--filter SUBSTRING` to override the
+emulator path, ROM cache directory, or subset of ROMs.
+
+Sanitizer builds use the normal CMake flags, for example:
+
+```sh
+cmake -S . -B build-asan -DCMAKE_BUILD_TYPE=Debug \
+  -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -g" \
+  -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
+cmake --build build-asan -j && ctest --test-dir build-asan --output-on-failure
+```
+
+With Clang, configure with `-DLAMEBOY_BUILD_FUZZERS=ON` to build the
+`fuzz-lameboy` libFuzzer target, for example `./build/fuzz-lameboy -runs=1000`.
 
 ## Architecture
 
