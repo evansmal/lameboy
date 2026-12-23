@@ -19,6 +19,7 @@
 #include <utility>
 #include <vector>
 
+#include "apu.hpp"
 #include "bootrom.hpp"
 #include "cartridge.hpp"
 #include "cpu.hpp"
@@ -38,6 +39,7 @@ constexpr std::string_view kUsage = R"(Usage: lameboy <rom_filepath> [options]
   --boot-rom FILE     Load a 256-byte DMG boot ROM and start from 0x0000
   --frames N          Run N frames (default: 600)
   --dump FILE         Write the final framebuffer as a PPM image
+  --audio-out FILE    Record APU output to a 16-bit stereo WAV file
   --trace             Print decoded instructions as they execute
   --serial            Print bytes written to the serial port
   --interactive       Play in the terminal at ~60fps
@@ -53,6 +55,8 @@ constexpr std::string_view kUsage = R"(Usage: lameboy <rom_filepath> [options]
   --press FRAME:BTN   Press a button for 5 frames (btn: a, b, start,
                       select, up, down, left, right)
   --help              Show this message
+
+The terminal frontend has no audio playback; use --audio-out to save sound.
 )";
 
 struct PressEvent
@@ -67,6 +71,7 @@ struct Options
     std::optional<std::string> boot_rom_path;
     unsigned frames = 600;
     std::optional<std::string> dump_path;
+    std::optional<std::string> audio_out_path;
     bool trace = false;
     bool show_serial = false;
     bool interactive = false;
@@ -167,6 +172,15 @@ bool ParseArgs(int argc, char **argv, Options &options)
                 return false;
             }
             options.dump_path = argv[++i];
+        }
+        else if (arg == "--audio-out")
+        {
+            if (i + 1 >= argc)
+            {
+                std::println(stderr, "--audio-out requires a path");
+                return false;
+            }
+            options.audio_out_path = argv[++i];
         }
         else if (arg == "--trace")
         {
@@ -272,6 +286,30 @@ using SteadyClock = std::chrono::steady_clock;
 constexpr auto kKeyReleaseTimeout = std::chrono::milliseconds(220);
 constexpr std::size_t kButtonCount = 8;
 
+void WriteAudioSamples(std::span<const StereoSample> samples, std::uint32_t sample_rate,
+                       const std::filesystem::path &path)
+{
+    if (!APU::WriteWav(path, samples, sample_rate))
+    {
+        throw std::runtime_error(std::format("Could not write WAV file {}", path.string()));
+    }
+    const double seconds =
+        static_cast<double>(samples.size()) / static_cast<double>(sample_rate);
+    std::println("Wrote audio to {} ({} samples, {:.2f}s)", path.string(), samples.size(),
+                 seconds);
+}
+
+void SaveAudio(APU &apu, const std::filesystem::path &path)
+{
+    WriteAudioSamples(apu.Samples(), apu.SampleRate(), path);
+}
+
+void AppendSamples(APU &apu, std::vector<StereoSample> &destination)
+{
+    std::vector<StereoSample> samples = apu.DrainSamples();
+    destination.insert(destination.end(), samples.begin(), samples.end());
+}
+
 [[nodiscard]] std::optional<Button> ActionToButton(InputAction action) noexcept
 {
     switch (action)
@@ -333,10 +371,16 @@ constexpr std::size_t kButtonCount = 8;
 }
 
 void RunInteractive(std::unique_ptr<System> &system, const std::string &rom_path,
-                    const KeyMap &keymap)
+                    const KeyMap &keymap, bool record_audio,
+                    std::vector<StereoSample> &recorded_samples)
 {
     Terminal terminal;
     terminal.Enter();
+
+    if (record_audio)
+    {
+        system->GetBus().GetAPU().SetRecording(true);
+    }
 
     std::array<std::optional<SteadyClock::time_point>, kButtonCount> release_deadline{};
     // Pause/reset are edge-triggered: ignore typematic repeats until the key
@@ -408,7 +452,15 @@ void RunInteractive(std::unique_ptr<System> &system, const std::string &rom_path
                 reset_held_until = now + kKeyReleaseTimeout;
                 if (auto cartridge = Cartridge::Load(rom_path))
                 {
+                    if (record_audio)
+                    {
+                        AppendSamples(system->GetBus().GetAPU(), recorded_samples);
+                    }
                     system = std::make_unique<System>(std::move(*cartridge));
+                    if (record_audio)
+                    {
+                        system->GetBus().GetAPU().SetRecording(true);
+                    }
                     release_deadline.fill(std::nullopt);
                     frame = 0;
                     paused = false;
@@ -457,6 +509,11 @@ void RunInteractive(std::unique_ptr<System> &system, const std::string &rom_path
         {
             next_frame = after_render;
         }
+    }
+
+    if (record_audio)
+    {
+        AppendSamples(system->GetBus().GetAPU(), recorded_samples);
     }
 
     terminal.Restore();
@@ -527,10 +584,20 @@ int main(int argc, char **argv)
 
         auto system = std::make_unique<System>(std::move(*cartridge), std::move(boot_rom));
         Joypad &joypad = system->GetBus().GetJoypad();
+        APU &apu = system->GetBus().GetAPU();
+        apu.ClearSamples();
+        apu.SetRecording(options.audio_out_path.has_value());
 
         if (options.interactive)
         {
-            RunInteractive(system, options.rom_path, options.keymap);
+            std::vector<StereoSample> recorded_samples;
+            RunInteractive(system, options.rom_path, options.keymap,
+                           options.audio_out_path.has_value(), recorded_samples);
+            if (options.audio_out_path)
+            {
+                WriteAudioSamples(recorded_samples, system->GetBus().GetAPU().SampleRate(),
+                                  *options.audio_out_path);
+            }
             return EXIT_SUCCESS;
         }
 
@@ -562,6 +629,10 @@ int main(int argc, char **argv)
         {
             WritePpm(*options.dump_path, system->GetPPU().GetFramebuffer());
             std::println("Wrote framebuffer to {}", *options.dump_path);
+        }
+        if (options.audio_out_path)
+        {
+            SaveAudio(apu, *options.audio_out_path);
         }
         if (options.show_serial)
         {

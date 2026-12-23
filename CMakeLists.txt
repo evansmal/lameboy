@@ -16,6 +16,7 @@ add_library(liblameboy
     src/ppu.cpp
     src/timer.cpp
     src/joypad.cpp
+    src/apu.cpp
     src/bus.cpp
     src/system.cpp
 )
@@ -52,6 +53,10 @@ add_test(NAME integration COMMAND test-integration WORKING_DIRECTORY ${CMAKE_SOU
 add_executable(test-bootrom test/test_bootrom.cpp)
 target_link_libraries(test-bootrom PRIVATE liblameboy)
 add_test(NAME bootrom COMMAND test-bootrom)
+
+add_executable(test-apu test/test_apu.cpp)
+target_link_libraries(test-apu PRIVATE liblameboy)
+add_test(NAME apu COMMAND test-apu WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 
 add_executable(test-mts test/test_mts.cpp)
 target_link_libraries(test-mts PRIVATE liblameboy)

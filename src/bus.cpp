@@ -27,6 +27,8 @@ constexpr Word kSerialControlRegister = 0xFF02;
 constexpr Word kDividerRegister = 0xFF04;
 constexpr Word kTimerRegisterEnd = 0xFF07;
 constexpr Word kInterruptFlagsRegister = 0xFF0F;
+constexpr Word kApuRegisterStart = 0xFF10;
+constexpr Word kApuRegisterEnd = 0xFF3F;
 constexpr Word kPpuRegisterStart = 0xFF40;
 constexpr Word kPpuRegisterEnd = 0xFF4B;
 constexpr Word kDmaRegister = 0xFF46;
@@ -39,7 +41,8 @@ Bus::Bus(Cartridge cartridge, std::optional<BootRom> boot_rom)
       boot_rom_(std::move(boot_rom)),
       ppu_(*this),
       timer_(),
-      joypad_()
+      joypad_(),
+      apu_()
 {
     serial_output_.reserve(256);
     timer_.on_interrupt = [this]() noexcept { RequestInterrupt(Interrupt::Timer); };
@@ -71,6 +74,7 @@ void Bus::Reset() noexcept
     }
     timer_.Reset();
     joypad_.Reset();
+    apu_.Reset();
 }
 
 Byte Bus::Read(Word address) noexcept
@@ -187,6 +191,7 @@ void Bus::Tick(unsigned cycles) noexcept
 {
     timer_.Tick(cycles);
     ppu_.Tick(cycles);
+    apu_.Tick(cycles);
 }
 
 Byte Bus::ReadIo(Word address) noexcept
@@ -216,6 +221,10 @@ Byte Bus::ReadIo(Word address) noexcept
         break;
     }
 
+    if (address >= kApuRegisterStart && address <= kApuRegisterEnd)
+    {
+        return apu_.Read(address);
+    }
     if (address >= kPpuRegisterStart && address <= kPpuRegisterEnd)
     {
         return ppu_.ReadRegister(address);
@@ -263,6 +272,11 @@ void Bus::WriteIo(Word address, Byte value) noexcept
         break;
     }
 
+    if (address >= kApuRegisterStart && address <= kApuRegisterEnd)
+    {
+        apu_.Write(address, value);
+        return;
+    }
     if (address >= kPpuRegisterStart && address <= kPpuRegisterEnd)
     {
         ppu_.WriteRegister(address, value);

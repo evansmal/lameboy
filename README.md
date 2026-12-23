@@ -18,8 +18,11 @@ A Game Boy (DMG) emulator written in modern C++23.
 - Optional DMG boot ROM execution: loads a custom 256-byte boot ROM, starts in
   the pre-boot power-on state, maps it over 0x0000-0x00FF and unmaps it when
   FF50 is written.
-- Headless frame runner with PPM screenshots and scheduled button presses, plus
-  an interactive terminal display.
+- DMG audio APU: pulse channels 1/2 (duty cycles, envelopes, channel 1
+  frequency sweep), wave channel (wave RAM, sample buffer), noise channel
+  (15-bit/7-bit LFSR), frame sequencer, length timers and stereo mixer.
+- Headless frame runner with PPM screenshots, WAV audio recording and
+  scheduled button presses, plus an interactive terminal display.
 
 The code uses C++23 throughout: `std::expected` for fallible cartridge loading,
 `std::span`/`std::ranges`, `std::format`/`std::print`, `constexpr` generated
@@ -51,6 +54,16 @@ Write the last frame as a PPM image:
 ```sh
 ./build/lameboy roms/Tetris.gb --frames 300 --dump tetris.ppm
 ```
+
+Record the APU output to a 16-bit stereo 44.1 kHz PCM WAV file:
+
+```sh
+./build/lameboy roms/Tetris.gb --frames 600 --audio-out tetris.wav
+```
+
+`--audio-out` works with `--dump`, `--press`, `--trace`, `--serial` and
+`--frames 0` (which still writes a valid header-only WAV). It can also be
+combined with `--interactive` to record until quitting.
 
 Press buttons on a schedule (each press is held for 5 frames):
 
@@ -122,6 +135,19 @@ ROM is loaded) FF50 reads as 0xFF.
 Other options: `--trace` prints decoded instructions as they execute and
 `--serial` prints serial port output (useful for test ROMs).
 
+## Audio
+
+The APU emulates the four DMG channels (two pulse channels with duty cycles,
+envelopes and channel 1 sweep, the wave channel, and the noise channel), the
+512 Hz frame sequencer, length timers and the stereo mixer. Output is generated
+at 44.1 kHz from the 4.19 MHz clock with a fractional sample accumulator.
+
+The terminal frontend has no audio playback. Use `--audio-out FILE` to record
+the APU output as a 16-bit stereo PCM WAV file and play it with an external
+player. Headless runs record all APU output generated during the run;
+`--audio-out` can be combined with `--dump`, `--press`, `--trace` and
+`--interactive`.
+
 ## Tests
 
 ```sh
@@ -129,12 +155,12 @@ ctest --test-dir build --output-on-failure
 ```
 
 This runs unit tests for the CPU, cartridge (ROM-only, MBC1/MBC2/MBC3/MBC5),
-PPU, timer/joypad, boot ROM loading/execution and the keymap parser, plus an
-integration test that boots Pokemon Blue and plays through Tetris from the
-title screen into gameplay. It also runs a golden regression test that compares
-FNV-1a 64-bit hashes of the 160x144 framebuffer for the Tetris title screen,
-Tetris gameplay reached with Start presses, and the Pokemon Blue intro screen
-against hardcoded expected values.
+PPU, timer/joypad, boot ROM loading/execution, the keymap parser and the APU,
+plus an integration test that boots Pokemon Blue and plays through Tetris from
+the title screen into gameplay. It also runs a golden regression test that
+compares FNV-1a 64-bit hashes of the 160x144 framebuffer for the Tetris title
+screen, Tetris gameplay reached with Start presses, and the Pokemon Blue intro
+screen against hardcoded expected values.
 
 External Blargg CPU conformance ROMs can be downloaded to a cache (not
 committed to the repo) and run against the built emulator with:
@@ -166,8 +192,10 @@ With Clang, configure with `-DLAMEBOY_BUILD_FUZZERS=ON` to build the
 - `src/cpu.*` - instruction decode/execute and interrupt handling. CPU only sees
   the `Memory` interface (`src/memory.hpp`).
 - `src/bus.*` - memory map, IO registers, boot ROM mapping/FF50 disable, DMA,
-  serial capture, forwards register accesses to the PPU/timer/joypad and ticks
-  peripherals.
+  serial capture, forwards register accesses to the PPU/timer/joypad/APU and
+  ticks peripherals.
+- `src/apu.*` - DMG audio channels, frame sequencer, mixer, sample capture and
+  WAV writer.
 - `src/ppu.*` - scanline timing and rendering into a 160x144 shade framebuffer.
 - `src/timer.*`, `src/joypad.*` - timer and input peripherals.
 - `src/system.*` - wires CPU and bus together, selects pre-boot or post-boot
