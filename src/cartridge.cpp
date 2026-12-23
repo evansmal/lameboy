@@ -58,6 +58,17 @@ constexpr Word kMbc2RegisterSelectBit = 0x0100;
 constexpr Byte kMbc2RomBankMask = 0x0F;
 constexpr Byte kMbc2RamNibbleMask = 0x0F;
 constexpr Byte kMbc2RamHighNibble = 0xF0;
+constexpr std::size_t kMbc1MulticartBankCount = 64;
+constexpr std::array<Byte, 48> kNintendoLogo{
+    0xCE, 0xED, 0x66, 0x66, 0xCC, 0x0D, 0x00, 0x0B,
+    0x03, 0x73, 0x00, 0x83, 0x00, 0x0C, 0x00, 0x0D,
+    0x00, 0x08, 0x11, 0x1F, 0x88, 0x89, 0x00, 0x0E,
+    0xDC, 0xCC, 0x6E, 0xE6, 0xDD, 0xDD, 0xD9, 0x99,
+    0xBB, 0xBB, 0x67, 0x63, 0x6E, 0x0E, 0xEC, 0xCC,
+    0xDD, 0xDC, 0x99, 0x9F, 0xBB, 0xB9, 0x33, 0x3E,
+};
+constexpr std::size_t kNintendoLogoOffset = 0x0104;
+constexpr std::size_t kHeaderChecksumOffset = 0x014D;
 constexpr Byte kMbc3RamBankMax = 0x03;
 constexpr Byte kMbc3RtcSelectMin = 0x08;
 constexpr Byte kMbc3RtcSelectMax = 0x0C;
@@ -370,6 +381,24 @@ constexpr Byte ComputeHeaderChecksum(std::span<const Byte> rom) noexcept
     return checksum;
 }
 
+bool HasValidHeaderAtBank(std::span<const Byte> rom, std::size_t bank) noexcept
+{
+    const std::size_t base = bank * kRomBankSize;
+    if (base + kHeaderMinSize > rom.size())
+    {
+        return false;
+    }
+    const auto header = rom.subspan(base, kHeaderMinSize);
+    if (!std::ranges::equal(
+            header.subspan(kNintendoLogoOffset, kNintendoLogo.size()),
+            kNintendoLogo))
+    {
+        return false;
+    }
+    const Byte computed = ComputeHeaderChecksum(header);
+    return computed == header[kHeaderChecksumOffset];
+}
+
 std::string SanitizeTitle(const std::string &title)
 {
     std::string safeTitle;
@@ -453,7 +482,7 @@ void Cartridge::Initialize()
     rom_bank_low_ = 1;
     bank_high_ = 0;
     mode_ = 0;
-    mbc2_rom_bank_ = 1;
+    mbc1_multicart_ = false;
 
     mbc2_rom_bank_ = 1;
 
@@ -515,6 +544,23 @@ void Cartridge::Initialize()
         const std::size_t oldSize = rom_.size();
         rom_.resize(finalSize);
         std::ranges::fill(std::span<Byte>{rom_}.subspan(oldSize), kPaddingByte);
+    }
+
+    // An 8 Mbit MBC1 multicart repeats a valid header (Nintendo logo and
+    // header checksum) in every 16 KiB bank. Normal MBC1 cartridges only carry
+    // the header in bank 0, so the repeated headers identify the wiring.
+    if (IsMbc1Type(type_) &&
+        rom_.size() / kRomBankSize == kMbc1MulticartBankCount)
+    {
+        mbc1_multicart_ = true;
+        for (std::size_t bank = 0; bank < kMbc1MulticartBankCount; ++bank)
+        {
+            if (!HasValidHeaderAtBank(rom_, bank))
+            {
+                mbc1_multicart_ = false;
+                break;
+            }
+        }
     }
 
     // MBC2 carts always have 512 bytes of built-in 4-bit RAM; the header RAM
@@ -706,32 +752,43 @@ Byte Cartridge::Read(Word address) noexcept
         std::size_t bank = 0;
         std::size_t offsetInBank = 0;
 
+        const std::size_t highBits =
+            static_cast<std::size_t>(bank_high_ & 0x03);
         if (address < kRomBankSwitchStart)
         {
             offsetInBank = address;
             if ((mode_ & 0x01) != 0)
             {
                 // Mode 1 maps the high bank bits into the fixed lower window.
-                bank = (static_cast<std::size_t>(bank_high_ & 0x03) << 5) % bankCount;
+                // Multicart wiring places the high bits one bit lower.
+                bank = mbc1_multicart_ ? (highBits << 4) : (highBits << 5);
+                bank = MaskBank(bank, bankCount);
             }
         }
         else
         {
             offsetInBank = address - kRomBankSwitchStart;
-            bank = (static_cast<std::size_t>(bank_high_ & 0x03) << 5) |
-                   static_cast<std::size_t>(rom_bank_low_ & 0x1F);
-            if ((bank & 0x1F) == 0)
+            const std::size_t lowBits =
+                static_cast<std::size_t>(rom_bank_low_ & 0x1F);
+            if (mbc1_multicart_)
             {
-                ++bank;
-            }
-            if (bankCount > 0)
-            {
-                bank %= bankCount;
-                if (bank == 0 && bankCount > 1)
+                bank = (highBits << 4) | (lowBits & 0x0F);
+                if (rom_bank_low_ == 0)
                 {
-                    bank = 1;
+                    ++bank;
                 }
             }
+            else
+            {
+                bank = (highBits << 5) | lowBits;
+                if (lowBits == 0)
+                {
+                    ++bank;
+                }
+            }
+            // The bank number is masked to the ROM size after the zero-bank
+            // adjustment; a masked result of 0 maps to bank 0, not bank 1.
+            bank = MaskBank(bank, bankCount);
         }
 
         const std::size_t offset = bank * kRomBankSize + offsetInBank;
@@ -754,10 +811,6 @@ Byte Cartridge::Read(Word address) noexcept
             bank = 1;
         }
         bank = MaskBank(bank, bankCount);
-        if (bank == 0 && bankCount > 1)
-        {
-            bank = 1;
-        }
         const std::size_t offset =
             bank * kRomBankSize + static_cast<std::size_t>(address - kRomBankSwitchStart);
         return offset < rom_.size() ? rom_[offset] : 0xFF;

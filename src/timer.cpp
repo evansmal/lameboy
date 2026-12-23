@@ -8,6 +8,8 @@ namespace
 // TAC clock-select bits mapped to the divider bit that clocks TIMA.
 constexpr std::array<unsigned, 4> kClockBits{9, 3, 5, 7};
 
+constexpr Word kPostBootDivider = 0xABD4;
+
 constexpr Word kDividerRegister = 0xFF04;
 constexpr Word kCounterRegister = 0xFF05;
 constexpr Word kModuloRegister = 0xFF06;
@@ -30,6 +32,14 @@ void Timer::Reset() noexcept
     reload_pending_ = false;
     reload_delay_ = 0;
     reload_cycle_ = false;
+}
+
+void Timer::ResetPostBoot() noexcept
+{
+    divider_ = kPostBootDivider;
+    tima_ = 0;
+    tma_ = 0;
+    tac_ = 0;
 }
 
 void Timer::Tick(unsigned cycles) noexcept

@@ -24,6 +24,9 @@ public:
     explicit APU(std::uint32_t sample_rate = kDefaultSampleRate) noexcept;
 
     void Reset() noexcept;
+    // DMG post-boot register state (NR11/NR12/NR50/NR51 defaults and NR52
+    // powered on with channel 1 flagged active).
+    void ResetPostBoot() noexcept;
     void Tick(unsigned cycles) noexcept;
 
     // Memory-mapped registers FF10-FF3F (NR10-NR52 and wave RAM).

@@ -57,6 +57,18 @@ void APU::Reset() noexcept
     recording_ = true;
 }
 
+void APU::ResetPostBoot() noexcept
+{
+    Reset();
+    powered_ = true;
+    nr50_ = 0x77;
+    nr51_ = 0xF3;
+    pulse1_.duty_length = 0x80;
+    pulse1_.envelope = 0xF3;
+    pulse1_.dac_enabled = true;
+    pulse1_.enabled = true;
+}
+
 void APU::PowerOff() noexcept
 {
     powered_ = false;

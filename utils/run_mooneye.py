@@ -121,7 +121,7 @@ def main() -> int:
         help="Which suite directories to run (default: all = acceptance + emulator-only)",
     )
     parser.add_argument("--filter", default=None, help="Only run ROM paths containing this text")
-    parser.add_argument("--frames", type=int, default=240, help="Frames to emulate per ROM")
+    parser.add_argument("--frames", type=int, default=480, help="Frames to emulate per ROM")
     parser.add_argument("--timeout", type=float, default=15.0, help="Wall timeout per ROM")
     parser.add_argument(
         "--known-failures",

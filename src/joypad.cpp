@@ -14,6 +14,12 @@ void Joypad::Reset() noexcept
     previous_low_ = false;
 }
 
+void Joypad::ResetPostBoot() noexcept
+{
+    Reset();
+    select_ = 0x00;
+}
+
 Byte Joypad::Read() const noexcept
 {
     return static_cast<Byte>(0xC0 | (select_ & 0x30) | SelectedLines());

@@ -26,6 +26,8 @@ public:
     Joypad() noexcept;
 
     void Reset() noexcept;
+    // DMG post-boot state: both button groups selected (P1 reads 0xCF).
+    void ResetPostBoot() noexcept;
 
     // Memory-mapped register FF00.
     [[nodiscard]] Byte Read() const noexcept;
