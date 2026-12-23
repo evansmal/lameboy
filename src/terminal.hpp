@@ -6,7 +6,7 @@
 #include <termios.h>
 #include <vector>
 
-#include "types.hpp"
+#include "ppu.hpp"
 
 enum class Key
 {
@@ -24,6 +24,9 @@ enum class Key
 class Terminal
 {
 public:
+    static constexpr int MinColumns = static_cast<int>(PPU::ScreenWidth);
+    static constexpr int MinRows = static_cast<int>(PPU::ScreenHeight / 2) + 1;
+
     Terminal();
     ~Terminal();
 
@@ -37,12 +40,18 @@ public:
     void Render(std::span<const Byte> framebuffer, std::string_view status);
 
 private:
-    void UpdateSize() noexcept;
+    [[nodiscard]] bool UpdateSize() noexcept;
 
     struct termios original_ {};
     bool raw_ = false;
     std::string pending_;
     std::string output_;
+    std::string last_status_;
+    std::string last_message_;
+    PPU::Framebuffer last_framebuffer_{};
+    bool has_last_frame_ = false;
+    bool force_clear_ = true;
+    bool showing_small_message_ = false;
     int width_ = 80;
     int height_ = 24;
 };

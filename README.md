@@ -67,6 +67,11 @@ Play in the terminal at roughly 60 fps (requires a TTY):
 ./build/lameboy roms/Tetris.gb --interactive
 ```
 
+The interactive renderer draws the 160x144 screen at 1:1 pixel resolution using
+half-block cells, so it needs a terminal of at least 160 columns by 73 rows.
+Zoom out or maximize the terminal window. If the window is too small it shows a
+message and resumes when the terminal is resized.
+
 Controls: arrow keys or WASD to move, `z`/`j` for A, `x`/`k` for B, Enter for
 Start, Backspace for Select, `q` or Ctrl-C to quit.
 

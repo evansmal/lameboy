@@ -295,9 +295,8 @@ void RunInteractive(System &system)
         system.RunFrame();
         ++frame;
 
-        const std::string status = std::format(
-            "lameboy | frame {} | q:quit  arrows/WASD:move  z:A  x:B  enter:start  backspace:select",
-            frame);
+        constexpr std::string_view status =
+            "lameboy | q:quit  arrows/WASD:move  z:A  x:B  enter:start  backspace:select";
         terminal.Render(system.GetPPU().GetFramebuffer(), status);
 
         next_frame += std::chrono::microseconds(16674);

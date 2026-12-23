@@ -2,37 +2,24 @@
 
 #include <algorithm>
 #include <array>
-#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <format>
+#include <ranges>
 #include <stdexcept>
 #include <string>
 #include <sys/ioctl.h>
 #include <unistd.h>
 
-#include "ppu.hpp"
-
 namespace
 {
 
-struct Rgb
-{
-    unsigned char r;
-    unsigned char g;
-    unsigned char b;
-};
+// Classic DMG green palette approximated with xterm 256-color cube entries:
+// 194 = (215,255,215), 107 = (135,175,95), 65 = (95,135,95), 22 = (0,95,0).
+constexpr std::array<unsigned, 4> kPaletteIndices{194, 107, 65, 22};
 
-// Classic DMG green palette, shade 0 (lightest) -> shade 3 (darkest).
-constexpr std::array<Rgb, 4> kPalette{{
-    {224, 248, 208},
-    {136, 192, 112},
-    {52, 104, 86},
-    {15, 56, 15},
-}};
-
-constexpr const char *kEnterSequence = "\x1b[?1049h\x1b[?25l\x1b[2J\x1b[H";
-constexpr const char *kLeaveSequence = "\x1b[0m\x1b[?25h\x1b[?1049l";
+constexpr const char *kEnterSequence = "\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[2J\x1b[H";
+constexpr const char *kLeaveSequence = "\x1b[0m\x1b[?7h\x1b[?25h\x1b[?1049l";
 
 // A cell is rendered with the upper pixel as foreground and the lower pixel as
 // background using a half-block glyph. There are only 4x4 shade combinations,
@@ -45,11 +32,8 @@ constexpr const char *kLeaveSequence = "\x1b[0m\x1b[?25h\x1b[?1049l";
         {
             for (std::size_t bottom = 0; bottom < 4; ++bottom)
             {
-                const Rgb &fg = kPalette[top];
-                const Rgb &bg = kPalette[bottom];
-                result[top * 4 + bottom] =
-                    std::format("\x1b[38;2;{};{};{}m\x1b[48;2;{};{};{}m\u2580", fg.r, fg.g, fg.b, bg.r,
-                                bg.g, bg.b);
+                result[top * 4 + bottom] = std::format("\x1b[38;5;{};48;5;{}m",
+                                                       kPaletteIndices[top], kPaletteIndices[bottom]);
             }
         }
         return result;
@@ -93,7 +77,7 @@ void Terminal::Enter()
 
     std::fwrite(kEnterSequence, 1, std::strlen(kEnterSequence), stdout);
     std::fflush(stdout);
-    UpdateSize();
+    static_cast<void>(UpdateSize());
 }
 
 void Terminal::Restore()
@@ -108,14 +92,23 @@ void Terminal::Restore()
     tcsetattr(STDIN_FILENO, TCSAFLUSH, &original_);
 }
 
-void Terminal::UpdateSize() noexcept
+bool Terminal::UpdateSize() noexcept
 {
+    int new_width = 80;
+    int new_height = 24;
     struct winsize size {};
     if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &size) == 0 && size.ws_col > 0 && size.ws_row > 0)
     {
-        width_ = size.ws_col;
-        height_ = size.ws_row;
+        new_width = size.ws_col;
+        new_height = size.ws_row;
     }
+    if (new_width == width_ && new_height == height_)
+    {
+        return false;
+    }
+    width_ = new_width;
+    height_ = new_height;
+    return true;
 }
 
 std::vector<Key> Terminal::PollKeys()
@@ -216,72 +209,97 @@ std::vector<Key> Terminal::PollKeys()
 
 void Terminal::Render(std::span<const Byte> framebuffer, std::string_view status)
 {
-    UpdateSize();
-
-    const int cols = std::max(width_, 20);
-    const int rows = std::max(height_ - 1, 10);
-
-    // Each terminal cell is 1 pixel wide and 2 pixels tall (upper/lower half-block).
-    const double scale = std::min(
-        static_cast<double>(cols) / PPU::ScreenWidth,
-        static_cast<double>(rows * 2) / PPU::ScreenHeight);
-
-    int target_w = std::max(1, static_cast<int>(std::lround(PPU::ScreenWidth * scale)));
-    int target_h = std::max(2, static_cast<int>(std::lround(PPU::ScreenHeight * scale)));
-    target_w = std::min(target_w, cols);
-    target_h = std::min(target_h, rows * 2);
-    if (target_h % 2 != 0)
+    const bool resized = UpdateSize();
+    if (resized)
     {
-        --target_h;
+        has_last_frame_ = false;
+        force_clear_ = true;
+        showing_small_message_ = false;
     }
-    target_h = std::max(target_h, 2);
 
-    const int cell_rows = target_h / 2;
-    const int left_pad = (cols - target_w) / 2;
-    const int top_pad = (rows - cell_rows) / 2;
+    if (width_ < MinColumns || height_ < MinRows)
+    {
+        const std::string message = std::format(
+            "lameboy needs at least {}x{} cells (current {}x{}). Resize or zoom out.",
+            MinColumns, MinRows, width_, height_);
+        if (showing_small_message_ && message == last_message_)
+        {
+            return;
+        }
+        showing_small_message_ = true;
+        last_message_ = message;
+        has_last_frame_ = false;
+
+        output_.clear();
+        output_ += "\x1b[2J\x1b[0m\x1b[38;5;255m";
+        const int row = std::max(1, height_ / 2);
+        const int column = std::max(1, (width_ - static_cast<int>(message.size())) / 2 + 1);
+        output_ += std::format("\x1b[{};{}H{}", row, column, message);
+        std::fwrite(output_.data(), 1, output_.size(), stdout);
+        std::fflush(stdout);
+        return;
+    }
+    showing_small_message_ = false;
+    last_message_.clear();
+
+    constexpr std::size_t kPixelCount = PPU::ScreenWidth * PPU::ScreenHeight;
+    if (framebuffer.size() != kPixelCount)
+    {
+        return;
+    }
+
+    const bool same_frame = has_last_frame_ && last_status_ == status &&
+                            std::ranges::equal(framebuffer, last_framebuffer_);
+    if (!force_clear_ && same_frame)
+    {
+        return;
+    }
+    std::ranges::copy(framebuffer, last_framebuffer_.begin());
+    last_status_ = status;
+    has_last_frame_ = true;
+
+    constexpr int kImageColumns = static_cast<int>(PPU::ScreenWidth);
+    constexpr int kImageRows = static_cast<int>(PPU::ScreenHeight / 2);
+    const int usable_rows = height_ - 1;
+    const int top_pad = std::max(0, (usable_rows - kImageRows) / 2);
+    const int left_pad = std::max(0, (width_ - kImageColumns) / 2);
+    const int status_row = top_pad + kImageRows + 1;
 
     const auto &colors = ColorSequences();
 
     output_.clear();
-    output_.reserve(static_cast<std::size_t>(cols * rows * 48));
-
-    for (int row = 0; row < rows; ++row)
+    output_.reserve(static_cast<std::size_t>(kImageColumns * kImageRows) * 6);
+    if (force_clear_)
     {
-        output_ += std::format("\x1b[{};1H\x1b[2K", row + 1);
+        output_ += "\x1b[2J";
+        force_clear_ = false;
+    }
 
-        const int cell_row = row - top_pad;
-        if (cell_row < 0 || cell_row >= cell_rows)
+    for (int cell_row = 0; cell_row < kImageRows; ++cell_row)
+    {
+        output_ += std::format("\x1b[{};{}H", top_pad + cell_row + 1, left_pad + 1);
+        const std::size_t y0 = static_cast<std::size_t>(cell_row * 2) * PPU::ScreenWidth;
+        const std::size_t y1 = y0 + PPU::ScreenWidth;
+        int last_pair = -1;
+        for (int x = 0; x < kImageColumns; ++x)
         {
-            continue;
-        }
-
-        output_.append(static_cast<std::size_t>(left_pad), ' ');
-
-        const int src_y0 = std::min(
-            static_cast<int>((cell_row * 2 * PPU::ScreenHeight) / target_h),
-            static_cast<int>(PPU::ScreenHeight) - 1);
-        const int src_y1 = std::min(
-            static_cast<int>(((cell_row * 2 + 1) * PPU::ScreenHeight) / target_h),
-            static_cast<int>(PPU::ScreenHeight) - 1);
-
-        for (int dx = 0; dx < target_w; ++dx)
-        {
-            const int src_x = std::min(
-                static_cast<int>((dx * PPU::ScreenWidth) / target_w),
-                static_cast<int>(PPU::ScreenWidth) - 1);
-            const std::size_t top_index =
-                static_cast<std::size_t>(src_y0) * PPU::ScreenWidth + src_x;
-            const std::size_t bottom_index =
-                static_cast<std::size_t>(src_y1) * PPU::ScreenWidth + src_x;
-            const Byte top_shade = framebuffer[top_index] & 0x3;
-            const Byte bottom_shade = framebuffer[bottom_index] & 0x3;
-            output_ += colors[top_shade * 4 + bottom_shade];
+            const Byte top_shade = framebuffer[y0 + static_cast<std::size_t>(x)] & 0x3;
+            const Byte bottom_shade = framebuffer[y1 + static_cast<std::size_t>(x)] & 0x3;
+            const int pair = static_cast<int>(top_shade) * 4 + static_cast<int>(bottom_shade);
+            if (pair != last_pair)
+            {
+                output_ += colors[static_cast<std::size_t>(pair)];
+                last_pair = pair;
+            }
+            output_ += "\u2580";
         }
         output_ += "\x1b[0m";
     }
 
-    output_ += std::format("\x1b[{};1H\x1b[2K", rows + 1);
-    output_.append(status.substr(0, static_cast<std::size_t>(cols)));
+    const std::size_t max_status_length =
+        static_cast<std::size_t>(std::max(0, width_ - 1));
+    output_ += std::format("\x1b[{};1H\x1b[0m\x1b[2K\x1b[38;5;255m{}\x1b[0m", status_row,
+                           status.substr(0, max_status_length));
 
     std::fwrite(output_.data(), 1, output_.size(), stdout);
     std::fflush(stdout);
