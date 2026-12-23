@@ -1,46 +1,30 @@
 #include "cpu.hpp"
-#include "decoder.hpp"
-#include "types.hpp"
 
-uint16_t GetU16(const Operands &operands, int offset = 0)
+// TEMPORARY STUB - replaced by implementation.
+CPU::CPU()
 {
-    uint8_t lower = operands[offset + 0];
-    uint16_t upper = operands[offset + 1];
-    return ((upper << 8) | lower);
+    Reset();
 }
 
-Instruction Fetch(const CPU &cpu, const Cartridge &cartridge)
+void CPU::Reset()
 {
-    Byte const *const opcode = &cartridge.rom[cpu.registers.pc];
-    std::cout << ToString(Decode(opcode)) << std::endl;
-    return Decode(opcode);
+    registers = {};
+    registers.pc = 0x0100;
+    registers.sp = 0xFFFE;
+    registers.a = 0x01;
+    registers.f = 0xB0;
+    registers.b = 0x00;
+    registers.c = 0x13;
+    registers.d = 0x00;
+    registers.e = 0xD8;
+    registers.h = 0x01;
+    registers.l = 0x4D;
+    ime = false;
+    halted = false;
+    stopped = false;
 }
 
-void Run(const Cartridge &cartridge)
+unsigned CPU::Step(Memory &)
 {
-    CPU cpu{};
-    cpu.registers.pc = 0x0100;
-
-    while (true)
-    {
-        const Instruction instruction = Fetch(cpu, cartridge);
-        switch (instruction.opcode)
-        {
-        case NOP: {
-            cpu.registers.pc++;
-            break;
-        }
-        case JP_U16: {
-            const uint16_t dst = GetU16(instruction.operands);
-            cpu.registers.pc = dst;
-            break;
-        }
-        case RET_NZ: {
-            break;
-        }
-        default: {
-            throw std::runtime_error("Invalid instruction type encountered: " + ToHex(instruction.opcode));
-        }
-        }
-    }
+    return 4;
 }

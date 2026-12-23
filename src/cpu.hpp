@@ -1,39 +1,45 @@
 #pragma once
 
-#include "print.h"
-#include "cartridge.hpp"
+#include "memory.hpp"
 #include "types.hpp"
-
-#include <cstdint>
-#include <variant>
 
 struct Flags
 {
-    bool zero;
-    bool subtract;
-    bool half_carry;
-    bool carry;
+    bool zero = false;
+    bool subtract = false;
+    bool half_carry = false;
+    bool carry = false;
 };
 
 struct Registers
 {
-    uint16_t sp;
-    uint16_t pc;
-    uint8_t a;
-    uint8_t b;
-    uint8_t c;
-    uint8_t d;
-    uint8_t e;
-    uint8_t f;
-    uint8_t h;
-    uint8_t l;
+    Word sp = 0;
+    Word pc = 0;
+    Byte a = 0;
+    Byte b = 0;
+    Byte c = 0;
+    Byte d = 0;
+    Byte e = 0;
+    Byte f = 0;
+    Byte h = 0;
+    Byte l = 0;
 };
 
-struct CPU
+class CPU
 {
+public:
     Registers registers;
-    void Step() {}
+    bool ime = false;
+    bool halted = false;
+    bool stopped = false;
+
+    CPU();
+    void Reset();
+
+    // Execute one instruction (or service a pending interrupt). Returns T-cycles consumed.
+    unsigned Step(Memory &memory);
+
+private:
+    bool ei_pending_ = false;
+    bool halt_bug_ = false;
 };
-
-void Run(const Cartridge &cartridge);
-
