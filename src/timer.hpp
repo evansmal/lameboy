@@ -2,6 +2,7 @@
 
 #include <functional>
 
+#include "state.hpp"
 #include "types.hpp"
 
 class Timer
@@ -22,6 +23,9 @@ public:
     [[nodiscard]] Byte Counter() const noexcept { return tima_; }
     [[nodiscard]] Byte Modulo() const noexcept { return tma_; }
     [[nodiscard]] Byte Control() const noexcept { return tac_; }
+
+    [[nodiscard]] TimerState CaptureState() const noexcept;
+    void RestoreState(const TimerState &state) noexcept;
 
 private:
     [[nodiscard]] bool SelectedLine() const noexcept;

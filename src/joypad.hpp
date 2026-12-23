@@ -3,6 +3,7 @@
 #include <bitset>
 #include <functional>
 
+#include "state.hpp"
 #include "types.hpp"
 
 enum class Button : Byte
@@ -32,6 +33,9 @@ public:
 
     void SetButton(Button button, bool pressed) noexcept;
     [[nodiscard]] bool IsPressed(Button button) const noexcept;
+
+    [[nodiscard]] JoypadState CaptureState() const noexcept;
+    void RestoreState(const JoypadState &state) noexcept;
 
 private:
     [[nodiscard]] Byte PressedMask() const noexcept;

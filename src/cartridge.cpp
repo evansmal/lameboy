@@ -2,9 +2,12 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <exception>
 #include <expected>
+#include <filesystem>
 #include <format>
 #include <fstream>
 #include <iterator>
@@ -12,6 +15,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -57,6 +61,123 @@ constexpr Byte kMbc2RamHighNibble = 0xF0;
 constexpr Byte kMbc3RamBankMax = 0x03;
 constexpr Byte kMbc3RtcSelectMin = 0x08;
 constexpr Byte kMbc3RtcSelectMax = 0x0C;
+constexpr std::uint32_t kRtcCompanionVersion = 1;
+constexpr std::array<Byte, 4> kRtcCompanionMagic{'G', 'B', 'R', 'T'};
+
+constexpr Byte kRtcDayHighMask = 0x01;
+constexpr Byte kRtcHaltBit = 0x40;
+constexpr Byte kRtcCarryBit = 0x80;
+constexpr std::int64_t kRtcSecondsPerMinute = 60;
+constexpr std::int64_t kRtcSecondsPerHour = 3600;
+constexpr std::int64_t kRtcSecondsPerDay = 86400;
+constexpr std::int64_t kRtcDayCount = 512;
+constexpr std::int64_t kRtcCycleSeconds = kRtcDayCount * kRtcSecondsPerDay;
+
+constexpr std::uint64_t kFnvOffset = 14695981039346656037ULL;
+constexpr std::uint64_t kFnvPrime = 1099511628211ULL;
+
+std::int64_t DefaultRtcTimeSource() noexcept
+{
+    using namespace std::chrono;
+    return duration_cast<seconds>(system_clock::now().time_since_epoch()).count();
+}
+
+std::uint64_t Fnv1a64(std::span<const Byte> data) noexcept
+{
+    std::uint64_t hash = kFnvOffset;
+    for (const Byte value : data)
+    {
+        hash ^= static_cast<std::uint64_t>(value);
+        hash *= kFnvPrime;
+    }
+    return hash;
+}
+
+std::expected<void, std::string> WriteFileAtomic(std::string_view path,
+                                                 std::span<const Byte> bytes)
+{
+    try
+    {
+        if (path.empty())
+        {
+            return std::unexpected("Battery save path is empty");
+        }
+        const std::string target{path};
+        const std::string temporary = target + ".tmp";
+        {
+            std::ofstream out{temporary, std::ios::binary | std::ios::trunc};
+            if (!out)
+            {
+                return std::unexpected(
+                    std::format("Could not open {} for writing", temporary));
+            }
+            if (!bytes.empty())
+            {
+                out.write(reinterpret_cast<const char *>(bytes.data()),
+                          static_cast<std::streamsize>(bytes.size()));
+            }
+            out.flush();
+            if (!out)
+            {
+                out.close();
+                std::error_code removeError;
+                std::filesystem::remove(temporary, removeError);
+                return std::unexpected(std::format("Could not write {}", temporary));
+            }
+        }
+        std::error_code renameError;
+        std::filesystem::rename(temporary, target, renameError);
+        if (renameError)
+        {
+            std::error_code removeError;
+            std::filesystem::remove(temporary, removeError);
+            return std::unexpected(std::format("Could not replace {}: {}", target,
+                                               renameError.message()));
+        }
+        return {};
+    }
+    catch (const std::exception &error)
+    {
+        return std::unexpected(std::format("Failed to write battery save {}: {}",
+                                           path, error.what()));
+    }
+    catch (...)
+    {
+        return std::unexpected(std::format(
+            "Failed to write battery save {}: unknown error", path));
+    }
+}
+
+std::expected<std::vector<Byte>, std::string> ReadFileBytes(std::string_view path)
+{
+    try
+    {
+        std::ifstream file{std::string{path}, std::ios::binary};
+        if (!file)
+        {
+            return std::unexpected(
+                std::format("Could not open battery save: {}", path));
+        }
+        std::vector<Byte> bytes{std::istreambuf_iterator<char>(file),
+                                std::istreambuf_iterator<char>()};
+        if (file.bad())
+        {
+            return std::unexpected(
+                std::format("Could not read battery save: {}", path));
+        }
+        return bytes;
+    }
+    catch (const std::exception &error)
+    {
+        return std::unexpected(std::format("Failed to read battery save {}: {}",
+                                           path, error.what()));
+    }
+    catch (...)
+    {
+        return std::unexpected(std::format(
+            "Failed to read battery save {}: unknown error", path));
+    }
+}
 
 constexpr std::array<std::size_t, 6> kRamSizesByCode = {
     0, 2 * 1024, 8 * 1024, 32 * 1024, 128 * 1024, 64 * 1024};
@@ -159,6 +280,9 @@ constexpr std::array kBatteryTypes = {
     CartridgeType::Mbc5RamBattery,
     CartridgeType::Mbc5RumbleRamBattery,
     CartridgeType::Mbc7SensorRumbleRamBattery,
+    CartridgeType::PocketCamera,
+    CartridgeType::BandaiTama5,
+    CartridgeType::HuC3,
     CartridgeType::HuC1RamBattery,
 };
 
@@ -263,6 +387,12 @@ std::string SanitizeTitle(const std::string &title)
 }
 } // namespace
 
+Cartridge::Cartridge() noexcept
+{
+    rtc_time_source_ = DefaultRtcTimeSource;
+    rtc_anchor_time_ = ReadClock();
+}
+
 std::expected<Cartridge, std::string> Cartridge::Load(std::string_view filepath) noexcept
 {
     try
@@ -323,6 +453,7 @@ void Cartridge::Initialize()
     rom_bank_low_ = 1;
     bank_high_ = 0;
     mode_ = 0;
+    mbc2_rom_bank_ = 1;
 
     mbc2_rom_bank_ = 1;
 
@@ -331,6 +462,11 @@ void Cartridge::Initialize()
     rtc_latch_armed_ = false;
     std::ranges::fill(rtc_regs_, Byte{0});
     std::ranges::fill(rtc_latched_, Byte{0});
+    if (!rtc_time_source_)
+    {
+        rtc_time_source_ = DefaultRtcTimeSource;
+    }
+    rtc_anchor_time_ = ReadClock();
 
     mbc5_rom_bank_ = 0;
     mbc5_ram_bank_ = 0;
@@ -386,44 +522,107 @@ void Cartridge::Initialize()
     ram_.assign(ramSize, Byte{0});
 }
 
-void Cartridge::AdvanceRtc() noexcept
+std::int64_t Cartridge::ReadClock() const noexcept
 {
-    // Simplified, deterministic RTC: one elapsed second is simulated per
-    // completed latch sequence. It is not tied to wall-clock time and no
-    // battery-backed RTC persistence is modeled.
-    Byte &seconds = rtc_regs_[0];
-    Byte &minutes = rtc_regs_[1];
-    Byte &hours = rtc_regs_[2];
-    Byte &dayLow = rtc_regs_[3];
-    Byte &dayHigh = rtc_regs_[4];
-
-    if (seconds < 59)
+    if (!rtc_time_source_)
     {
-        ++seconds;
+        return 0;
+    }
+    return rtc_time_source_();
+}
+
+void Cartridge::SetRtcTimeSource(std::function<std::int64_t()> time_source)
+{
+    rtc_time_source_ = std::move(time_source);
+    rtc_anchor_time_ = ReadClock();
+}
+
+void Cartridge::SyncRtc() const noexcept
+{
+    if (!HasRtc())
+    {
         return;
     }
-    seconds = 0;
-
-    if (minutes < 59)
+    const std::int64_t now = ReadClock();
+    const std::int64_t elapsed = now - rtc_anchor_time_;
+    rtc_anchor_time_ = now;
+    if ((rtc_regs_[4] & kRtcHaltBit) != 0 || elapsed <= 0)
     {
-        ++minutes;
         return;
     }
-    minutes = 0;
+    AdvanceRtcBy(elapsed);
+}
 
-    if (hours < 23)
+void Cartridge::AdvanceRtcBy(std::int64_t seconds) const noexcept
+{
+    if (seconds <= 0)
     {
-        ++hours;
         return;
     }
-    hours = 0;
 
-    unsigned int day = ((static_cast<unsigned int>(dayHigh) & 0x01u) << 8) |
-                       static_cast<unsigned int>(dayLow);
-    day = (day + 1u) & 0x1FFu;
-    dayLow = static_cast<Byte>(day & 0xFFu);
-    dayHigh = static_cast<Byte>((static_cast<unsigned int>(dayHigh) & 0xFEu) |
-                                ((day >> 8) & 0x01u));
+    const std::int64_t day = ((static_cast<std::int64_t>(rtc_regs_[4]) & 0x01) << 8) |
+                             static_cast<std::int64_t>(rtc_regs_[3]);
+    const std::int64_t hours = static_cast<std::int64_t>(rtc_regs_[2]) % 24;
+    const std::int64_t minutes = static_cast<std::int64_t>(rtc_regs_[1]) % 60;
+    const std::int64_t secs = static_cast<std::int64_t>(rtc_regs_[0]) % 60;
+
+    std::int64_t total =
+        (((day * 24 + hours) * 60 + minutes) * 60 + secs);
+    bool carry = false;
+    if (seconds >= kRtcCycleSeconds)
+    {
+        carry = true;
+    }
+    total += seconds % kRtcCycleSeconds;
+    if (total >= kRtcCycleSeconds)
+    {
+        carry = true;
+        total %= kRtcCycleSeconds;
+    }
+    if (carry)
+    {
+        rtc_regs_[4] = static_cast<Byte>(rtc_regs_[4] | kRtcCarryBit);
+    }
+
+    const std::int64_t newDay = total / kRtcSecondsPerDay;
+    total %= kRtcSecondsPerDay;
+    const std::int64_t newHours = total / kRtcSecondsPerHour;
+    total %= kRtcSecondsPerHour;
+    const std::int64_t newMinutes = total / kRtcSecondsPerMinute;
+    const std::int64_t newSeconds = total % kRtcSecondsPerMinute;
+
+    rtc_regs_[0] = static_cast<Byte>(newSeconds);
+    rtc_regs_[1] = static_cast<Byte>(newMinutes);
+    rtc_regs_[2] = static_cast<Byte>(newHours);
+    rtc_regs_[3] = static_cast<Byte>(newDay & 0xFF);
+    rtc_regs_[4] = static_cast<Byte>(
+        (rtc_regs_[4] & (kRtcHaltBit | kRtcCarryBit)) |
+        ((static_cast<unsigned int>(newDay) >> 8) & kRtcDayHighMask));
+}
+
+void Cartridge::WriteRtcRegister(std::size_t index, Byte value) noexcept
+{
+    switch (index)
+    {
+    case 0:
+        rtc_regs_[0] = static_cast<Byte>(value % 60);
+        break;
+    case 1:
+        rtc_regs_[1] = static_cast<Byte>(value % 60);
+        break;
+    case 2:
+        rtc_regs_[2] = static_cast<Byte>(value % 24);
+        break;
+    case 3:
+        rtc_regs_[3] = value;
+        break;
+    case 4:
+        rtc_regs_[4] = static_cast<Byte>((rtc_regs_[4] & ~(kRtcDayHighMask | kRtcHaltBit | kRtcCarryBit)) |
+                                         (value & (kRtcDayHighMask | kRtcHaltBit | kRtcCarryBit)));
+        break;
+    default:
+        break;
+    }
 }
 
 std::size_t Cartridge::RomBankCount() const noexcept
@@ -458,6 +657,10 @@ std::size_t Cartridge::MapRamOffset(Word address) const noexcept
 
     const std::size_t addressInBank =
         static_cast<std::size_t>(address - kRamWindowStart);
+    if (IsMbc2Type(type_))
+    {
+        return addressInBank & 0x1FFu;
+    }
     if (ram_.size() < kRamBankSize)
     {
         // Small (e.g. 2 KiB) RAM: mirror across the 8 KiB window.
@@ -685,7 +888,7 @@ void Cartridge::Write(Word address, Byte value) noexcept
             {
                 if (rtc_latch_armed_)
                 {
-                    AdvanceRtc();
+                    SyncRtc();
                     rtc_latched_ = rtc_regs_;
                 }
                 rtc_latch_armed_ = false;
@@ -803,10 +1006,10 @@ void Cartridge::WriteRam(Word address, Byte value) noexcept
         {
             const std::size_t index =
                 static_cast<std::size_t>(select - kMbc3RtcSelectMin);
-            // Simplified RTC: writes update both live and latched registers so
-            // they are immediately observable without requiring a latch.
-            rtc_regs_[index] = value;
-            rtc_latched_[index] = value;
+            // Materialize elapsed wall-clock time, then update the live
+            // register. Latched registers change only on a latch sequence.
+            SyncRtc();
+            WriteRtcRegister(index, value);
             return;
         }
         if (select > kMbc3RamBankMax || !HasRam())
@@ -835,6 +1038,215 @@ void Cartridge::WriteRam(Word address, Byte value) noexcept
     {
         ram_[offset] = value;
     }
+}
+
+bool Cartridge::HasRtc() const noexcept
+{
+    return IsMbc3Type(type_);
+}
+
+std::expected<void, std::string>
+Cartridge::LoadBatteryRam(std::string_view path)
+{
+    if (!HasBattery())
+    {
+        return std::unexpected("Cartridge does not have battery-backed RAM");
+    }
+
+    try
+    {
+        const std::string savePath{path};
+        std::error_code existsError;
+        const bool saveExists = std::filesystem::exists(savePath, existsError);
+        if (existsError)
+        {
+            return std::unexpected(
+                std::format("Could not inspect battery save {}: {}", savePath,
+                            existsError.message()));
+        }
+        if (saveExists)
+        {
+            auto bytes = ReadFileBytes(savePath);
+            if (!bytes)
+            {
+                return std::unexpected(bytes.error());
+            }
+            std::ranges::fill(ram_, Byte{0});
+            const std::size_t count =
+                std::min(bytes->size(), ram_.size());
+            std::copy_n(bytes->begin(), count, ram_.begin());
+            if (IsMbc2Type(type_))
+            {
+                for (Byte &value : ram_)
+                {
+                    value = static_cast<Byte>(value & 0x0Fu);
+                }
+            }
+        }
+
+        if (HasRtc())
+        {
+            const std::string companion = savePath + ".rtc";
+            existsError.clear();
+            const bool rtcExists =
+                std::filesystem::exists(companion, existsError);
+            if (existsError)
+            {
+                return std::unexpected(std::format(
+                    "Could not inspect RTC save {}: {}", companion,
+                    existsError.message()));
+            }
+            if (rtcExists)
+            {
+                auto bytes = ReadFileBytes(companion);
+                if (!bytes)
+                {
+                    return std::unexpected(bytes.error());
+                }
+                StateReader reader(*bytes);
+                const auto magic = reader.ReadSubspan(kRtcCompanionMagic.size());
+                if (reader.Ok() &&
+                    !std::ranges::equal(magic, kRtcCompanionMagic))
+                {
+                    reader.Fail("bad RTC companion magic");
+                }
+                const std::uint32_t version = reader.ReadU32();
+                if (reader.Ok() && version != kRtcCompanionVersion)
+                {
+                    reader.Fail(std::format(
+                        "unsupported RTC companion version {}", version));
+                }
+                std::array<Byte, 5> regs{};
+                reader.ReadBytes(regs);
+                const std::int64_t anchor = reader.ReadI64();
+                if (!reader.Ok())
+                {
+                    return std::unexpected(std::format(
+                        "Invalid RTC companion file {}: {}", companion,
+                        reader.Error()));
+                }
+                if (!reader.AtEnd())
+                {
+                    return std::unexpected(std::format(
+                        "Invalid RTC companion file {}: trailing data",
+                        companion));
+                }
+                rtc_regs_ = regs;
+                rtc_latched_ = regs;
+                rtc_anchor_time_ = anchor;
+                rtc_latch_armed_ = false;
+            }
+        }
+        return {};
+    }
+    catch (const std::exception &error)
+    {
+        return std::unexpected(std::format("Failed to load battery save {}: {}",
+                                           path, error.what()));
+    }
+    catch (...)
+    {
+        return std::unexpected(std::format(
+            "Failed to load battery save {}: unknown error", path));
+    }
+}
+
+std::expected<void, std::string>
+Cartridge::SaveBatteryRam(std::string_view path) const
+{
+    if (!HasBattery())
+    {
+        return std::unexpected("Cartridge does not have battery-backed RAM");
+    }
+
+    try
+    {
+        auto ramResult = WriteFileAtomic(path, ram_);
+        if (!ramResult)
+        {
+            return ramResult;
+        }
+        if (HasRtc())
+        {
+            SyncRtc();
+            StateWriter writer;
+            writer.WriteBytes(kRtcCompanionMagic);
+            writer.WriteU32(kRtcCompanionVersion);
+            writer.WriteBytes(rtc_regs_);
+            writer.WriteI64(rtc_anchor_time_);
+            const std::string companion = std::string{path} + ".rtc";
+            auto rtcResult = WriteFileAtomic(companion, writer.Data());
+            if (!rtcResult)
+            {
+                return rtcResult;
+            }
+        }
+        return {};
+    }
+    catch (const std::exception &error)
+    {
+        return std::unexpected(std::format("Failed to save battery save {}: {}",
+                                           path, error.what()));
+    }
+    catch (...)
+    {
+        return std::unexpected(std::format(
+            "Failed to save battery save {}: unknown error", path));
+    }
+}
+
+CartridgeState Cartridge::CaptureState() const
+{
+    SyncRtc();
+    CartridgeState state;
+    state.ram_enabled = ram_enabled_;
+    state.rom_bank_low = rom_bank_low_;
+    state.bank_high = bank_high_;
+    state.mode = mode_;
+    state.mbc2_rom_bank = mbc2_rom_bank_;
+    state.mbc3_rom_bank = mbc3_rom_bank_;
+    state.mbc3_ram_rtc_select = mbc3_ram_rtc_select_;
+    state.rtc_latch_armed = rtc_latch_armed_;
+    state.mbc5_rom_bank = mbc5_rom_bank_;
+    state.mbc5_ram_bank = mbc5_ram_bank_;
+    state.ram = ram_;
+    state.rtc_regs = rtc_regs_;
+    state.rtc_latched = rtc_latched_;
+    state.rtc_anchor_time = rtc_anchor_time_;
+    return state;
+}
+
+void Cartridge::RestoreState(const CartridgeState &state) noexcept
+{
+    ram_enabled_ = state.ram_enabled;
+    rom_bank_low_ = state.rom_bank_low;
+    bank_high_ = state.bank_high;
+    mode_ = state.mode;
+    mbc2_rom_bank_ = state.mbc2_rom_bank;
+    mbc3_rom_bank_ = state.mbc3_rom_bank;
+    mbc3_ram_rtc_select_ = state.mbc3_ram_rtc_select;
+    rtc_latch_armed_ = state.rtc_latch_armed;
+    mbc5_rom_bank_ = state.mbc5_rom_bank;
+    mbc5_ram_bank_ = state.mbc5_ram_bank;
+    if (state.ram.size() == ram_.size())
+    {
+        std::copy(state.ram.begin(), state.ram.end(), ram_.begin());
+    }
+    rtc_regs_ = state.rtc_regs;
+    rtc_latched_ = state.rtc_latched;
+    rtc_anchor_time_ = state.rtc_anchor_time;
+}
+
+RomIdentity Cartridge::Identity() const noexcept
+{
+    RomIdentity identity;
+    identity.size = rom_.size();
+    identity.hash = Fnv1a64(rom_);
+    identity.checksum_computed = checksum_.computed;
+    identity.checksum_actual = checksum_.actual;
+    identity.type = static_cast<Byte>(type_);
+    identity.title = title_;
+    return identity;
 }
 
 std::string Cartridge::GetInfo() const

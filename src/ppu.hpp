@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <span>
 
+#include "state.hpp"
 #include "types.hpp"
 
 class PpuMemory
@@ -46,6 +47,14 @@ public:
     [[nodiscard]] Byte Mode() const noexcept { return mode_; }
     [[nodiscard]] bool LcdEnabled() const noexcept { return (lcdc_ & 0x80) != 0; }
     [[nodiscard]] Byte Lcdc() const noexcept { return lcdc_; }
+    [[nodiscard]] bool Coincidence() const noexcept { return lyc_coincidence_; }
+    [[nodiscard]] unsigned Dots() const noexcept { return dots_; }
+    [[nodiscard]] Byte WindowLine() const noexcept { return window_line_; }
+    [[nodiscard]] Byte LcdcRegister() const noexcept { return lcdc_; }
+    [[nodiscard]] Byte StatRegister() const noexcept { return stat_; }
+
+    [[nodiscard]] PpuState CaptureState() const noexcept;
+    void RestoreState(const PpuState &state) noexcept;
 
 private:
     static constexpr unsigned DotsPerLine = 456;

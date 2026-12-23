@@ -19,6 +19,7 @@ add_library(liblameboy
     src/apu.cpp
     src/bus.cpp
     src/system.cpp
+    src/state.cpp
 )
 target_include_directories(liblameboy PUBLIC src)
 
@@ -64,6 +65,10 @@ target_link_libraries(test-mts PRIVATE liblameboy)
 add_executable(test-golden test/test_golden.cpp)
 target_link_libraries(test-golden PRIVATE liblameboy)
 add_test(NAME golden COMMAND test-golden WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+
+add_executable(test-state test/test_state.cpp)
+target_link_libraries(test-state PRIVATE liblameboy)
+add_test(NAME state COMMAND test-state WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 
 option(LAMEBOY_BUILD_FUZZERS "Build libFuzzer fuzzing targets (requires Clang)" OFF)
 if(LAMEBOY_BUILD_FUZZERS)

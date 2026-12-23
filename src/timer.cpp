@@ -120,3 +120,21 @@ void Timer::IncrementCounter() noexcept
         }
     }
 }
+
+TimerState Timer::CaptureState() const noexcept
+{
+    TimerState state;
+    state.divider = divider_;
+    state.tima = tima_;
+    state.tma = tma_;
+    state.tac = tac_;
+    return state;
+}
+
+void Timer::RestoreState(const TimerState &state) noexcept
+{
+    divider_ = state.divider;
+    tima_ = state.tima;
+    tma_ = state.tma;
+    tac_ = state.tac;
+}

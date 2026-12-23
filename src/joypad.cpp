@@ -69,3 +69,19 @@ void Joypad::UpdateInterrupt() noexcept
     }
     previous_low_ = active;
 }
+
+JoypadState Joypad::CaptureState() const noexcept
+{
+    JoypadState state;
+    state.select = select_;
+    state.pressed = static_cast<Byte>(pressed_.to_ulong());
+    state.previous_low = previous_low_;
+    return state;
+}
+
+void Joypad::RestoreState(const JoypadState &state) noexcept
+{
+    select_ = state.select;
+    pressed_ = std::bitset<8>(state.pressed);
+    previous_low_ = state.previous_low;
+}

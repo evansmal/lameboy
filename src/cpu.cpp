@@ -960,3 +960,43 @@ unsigned CPU::Step(Memory &memory) noexcept
 
     return cycles;
 }
+
+CpuState CPU::CaptureState() const noexcept
+{
+    CpuState state;
+    state.sp = registers.sp;
+    state.pc = registers.pc;
+    state.a = registers.a;
+    state.b = registers.b;
+    state.c = registers.c;
+    state.d = registers.d;
+    state.e = registers.e;
+    state.f = registers.f;
+    state.h = registers.h;
+    state.l = registers.l;
+    state.ime = ime;
+    state.halted = halted;
+    state.stopped = stopped;
+    state.ei_pending = ei_pending_;
+    state.halt_bug = halt_bug_;
+    return state;
+}
+
+void CPU::RestoreState(const CpuState &state) noexcept
+{
+    registers.sp = state.sp;
+    registers.pc = state.pc;
+    registers.a = state.a;
+    registers.b = state.b;
+    registers.c = state.c;
+    registers.d = state.d;
+    registers.e = state.e;
+    registers.f = state.f;
+    registers.h = state.h;
+    registers.l = state.l;
+    ime = state.ime;
+    halted = state.halted;
+    stopped = state.stopped;
+    ei_pending_ = state.ei_pending;
+    halt_bug_ = state.halt_bug;
+}

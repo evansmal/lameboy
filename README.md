@@ -10,8 +10,12 @@ A Game Boy (DMG) emulator written in modern C++23.
   EI delay, DI, RETI and HALT.
 - Memory bus: ROM/RAM banking via cartridge, VRAM, WRAM, echo RAM, OAM, HRAM,
   IO registers, OAM DMA, IE/IF and serial output capture.
-- Cartridges: ROM-only, MBC1, MBC2 (built-in 512x4-bit nibble RAM), MBC3
-  (simplified RTC) and MBC5 (battery save persistence is not implemented yet).
+- Cartridges: ROM-only, MBC1, MBC2 (with 512x4-bit nibble RAM), MBC3 (with a
+  real wall-clock driven RTC) and MBC5. Battery-backed RAM and MBC3 RTC state
+  persist to `.sav` files.
+- Save states: complete machine snapshots (CPU, bus, PPU, timer, joypad,
+  cartridge banking/RAM/RTC) with a versioned, checksummed binary format and
+  ROM identity validation.
 - PPU: background, window, sprites (8x8 and 8x16, flips, palettes, priority,
   10-per-line limit), LY/LYC/STAT/VBlank interrupts and mode timing.
 - Timer (DIV/TIMA/TMA/TAC) and joypad.
@@ -148,19 +152,77 @@ player. Headless runs record all APU output generated during the run;
 `--audio-out` can be combined with `--dump`, `--press`, `--trace` and
 `--interactive`.
 
+### Save states
+
+Save the machine state after running some frames:
+
+```sh
+./build/lameboy roms/Tetris.gb --frames 600 --state-out tetris.savestate
+```
+
+Resume from that state later (frames are counted from the resumed point):
+
+```sh
+./build/lameboy roms/Tetris.gb --state-in tetris.savestate --frames 60 \
+  --press 10:a --dump resumed.ppm
+```
+
+`--state-in` loads before any frames run and works with `--press`, `--dump`,
+`--trace`, `--serial` and `--interactive`. If the state file is missing,
+corrupt, truncated, from a different format/section version, or was made for a
+different ROM, the emulator prints an error and exits nonzero without changing
+the current machine state. `--state-out` writes the state on exit (both headless
+and interactive modes).
+
+State files use magic bytes `LBSV`, a little-endian format version (`1`), tagged
+sections with per-section versions and payload lengths, and an FNV-1a 64-bit
+checksum over the whole file. The ROM section stores size, FNV-1a 64-bit ROM
+hash, header checksums, cartridge type and title so a state cannot be loaded
+into another ROM.
+
+### Battery saves and RTC
+
+For battery-backed cartridges (for example `roms/Pokemon Blue.gb`) the default
+save file is `<rom_path>.sav` (e.g. `roms/Pokemon Blue.gb.sav`). It is loaded at
+startup if it exists and saved on exit in both headless and interactive modes.
+Use `--save-file FILE` to choose another path, or `--no-save` to disable
+battery save loading/saving entirely.
+
+```sh
+./build/lameboy "roms/Pokemon Blue.gb" --frames 600
+./build/lameboy "roms/Pokemon Blue.gb" --save-file /tmp/pokemon.sav --frames 600
+```
+
+Missing save files are ignored, truncated saves load the available prefix with
+the remaining bytes zeroed, oversized saves ignore extra bytes, and writes are
+atomic via a temporary file. MBC2's 512 nibble RAM entries are stored one per
+byte with only the low nibble significant. MBC3 cartridges also write a
+companion `<save_path>.rtc` file containing the RTC registers and wall-clock
+anchor so time continues to pass while the emulator is not running.
+
+The MBC3 RTC is driven by real wall-clock time (`std::chrono::system_clock` by
+default): registers are binary seconds (0-59), minutes (0-59), hours (0-23),
+9-bit day counter split across day-low and bit 0 of day-high, day carry in
+day-high bit 7, and clock halt in day-high bit 6. The `0x00` then `0x01` latch
+sequence snapshots the live registers; writes update the live registers and are
+visible after the next latch. Halt freezes progress and clearing halt resumes
+from the current time. Tests and tools can inject a deterministic clock with
+`Cartridge::SetRtcTimeSource(std::function<std::int64_t()>)` (epoch seconds).
+
 ## Tests
 
 ```sh
 ctest --test-dir build --output-on-failure
 ```
 
-This runs unit tests for the CPU, cartridge (ROM-only, MBC1/MBC2/MBC3/MBC5),
-PPU, timer/joypad, boot ROM loading/execution, the keymap parser and the APU,
-plus an integration test that boots Pokemon Blue and plays through Tetris from
-the title screen into gameplay. It also runs a golden regression test that
+This runs unit tests for the CPU, cartridge (ROM-only, MBC1/MBC2/MBC3/MBC5,
+wall-clock RTC), PPU, timer/joypad, boot ROM loading/execution, the keymap
+parser and the APU, plus an integration test that boots Pokemon Blue and plays
+through Tetris from the title screen into gameplay. It also runs a golden regression test that
 compares FNV-1a 64-bit hashes of the 160x144 framebuffer for the Tetris title
 screen, Tetris gameplay reached with Start presses, and the Pokemon Blue intro
-screen against hardcoded expected values.
+screen against hardcoded expected values. Save-state and battery-save tests
+cover round trips, validation errors, and Pokemon Blue MBC3 RAM/RTC.
 
 External Blargg CPU conformance ROMs can be downloaded to a cache (not
 committed to the repo) and run against the built emulator with:
@@ -187,8 +249,8 @@ With Clang, configure with `-DLAMEBOY_BUILD_FUZZERS=ON` to build the
 ## Architecture
 
 - `src/bootrom.*` - 256-byte DMG boot ROM loader and validation.
-- `src/cartridge.*` - ROM header parsing, checksum and MBC1/MBC2/MBC3/MBC5
-  banking.
+- `src/cartridge.*` - ROM header parsing, checksum, MBC1/MBC2/MBC3/MBC5
+  banking, wall-clock RTC and battery save persistence.
 - `src/cpu.*` - instruction decode/execute and interrupt handling. CPU only sees
   the `Memory` interface (`src/memory.hpp`).
 - `src/bus.*` - memory map, IO registers, boot ROM mapping/FF50 disable, DMA,
@@ -199,7 +261,9 @@ With Clang, configure with `-DLAMEBOY_BUILD_FUZZERS=ON` to build the
 - `src/ppu.*` - scanline timing and rendering into a 160x144 shade framebuffer.
 - `src/timer.*`, `src/joypad.*` - timer and input peripherals.
 - `src/system.*` - wires CPU and bus together, selects pre-boot or post-boot
-  start state, and runs whole frames.
+  start state, runs whole frames and exposes `SaveState()` / `LoadState()`.
+- `src/state.*` - versioned save-state serialization/validation helpers
+  (`StateWriter`/`StateReader`) and machine snapshot structures.
 - `src/terminal.*` - ANSI half-block renderer and raw keyboard token polling
   for `--interactive`.
 - `src/keymap.*` - configurable keymap parsing and key-to-action lookup.

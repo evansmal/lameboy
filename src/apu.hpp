@@ -6,6 +6,7 @@
 #include <span>
 #include <vector>
 
+#include "state.hpp"
 #include "types.hpp"
 
 struct StereoSample
@@ -44,6 +45,10 @@ public:
     [[nodiscard]] static bool WriteWav(const std::filesystem::path &path,
                                        std::span<const StereoSample> samples,
                                        std::uint32_t sample_rate = kDefaultSampleRate) noexcept;
+
+    // Save-state support.
+    [[nodiscard]] ApuState CaptureState() const noexcept;
+    void RestoreState(const ApuState &state) noexcept;
 
 private:
     struct PulseChannel

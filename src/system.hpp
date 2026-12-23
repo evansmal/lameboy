@@ -1,7 +1,11 @@
 #pragma once
 
 #include <cstddef>
+#include <expected>
 #include <optional>
+#include <span>
+#include <string>
+#include <vector>
 
 #include "bootrom.hpp"
 #include "bus.hpp"
@@ -35,6 +39,16 @@ public:
     [[nodiscard]] bool HasBootRom() const noexcept { return bus_.HasBootRom(); }
     [[nodiscard]] bool BootRomEnabled() const noexcept { return bus_.BootRomEnabled(); }
     [[nodiscard]] std::size_t InstructionCount() const noexcept { return instruction_count_; }
+
+    // Serialize the complete mutable machine state into a versioned,
+    // checksummed binary buffer (magic "LBSV", format version 1).
+    [[nodiscard]] std::vector<Byte> SaveState() const;
+
+    // Restore a state previously produced by SaveState(). Validates the format,
+    // checksum, ROM identity and section data before mutating anything; on any
+    // error the existing machine state is left untouched.
+    [[nodiscard]] std::expected<void, std::string>
+    LoadState(std::span<const Byte> data);
 
 private:
     Bus bus_;

@@ -40,6 +40,10 @@ constexpr std::string_view kUsage = R"(Usage: lameboy <rom_filepath> [options]
   --frames N          Run N frames (default: 600)
   --dump FILE         Write the final framebuffer as a PPM image
   --audio-out FILE    Record APU output to a 16-bit stereo WAV file
+  --state-out FILE    Save machine state after running / before exit
+  --state-in FILE     Load machine state before running
+  --save-file FILE    Battery save path (default: <rom_path>.sav)
+  --no-save           Disable battery save loading and saving
   --trace             Print decoded instructions as they execute
   --serial            Print bytes written to the serial port
   --interactive       Play in the terminal at ~60fps
@@ -72,6 +76,10 @@ struct Options
     unsigned frames = 600;
     std::optional<std::string> dump_path;
     std::optional<std::string> audio_out_path;
+    std::optional<std::string> state_in_path;
+    std::optional<std::string> state_out_path;
+    std::optional<std::string> save_file;
+    bool no_save = false;
     bool trace = false;
     bool show_serial = false;
     bool interactive = false;
@@ -181,6 +189,37 @@ bool ParseArgs(int argc, char **argv, Options &options)
                 return false;
             }
             options.audio_out_path = argv[++i];
+        }
+        else if (arg == "--state-in")
+        {
+            if (i + 1 >= argc)
+            {
+                std::println(stderr, "--state-in requires a path");
+                return false;
+            }
+            options.state_in_path = argv[++i];
+        }
+        else if (arg == "--state-out")
+        {
+            if (i + 1 >= argc)
+            {
+                std::println(stderr, "--state-out requires a path");
+                return false;
+            }
+            options.state_out_path = argv[++i];
+        }
+        else if (arg == "--save-file")
+        {
+            if (i + 1 >= argc)
+            {
+                std::println(stderr, "--save-file requires a path");
+                return false;
+            }
+            options.save_file = argv[++i];
+        }
+        else if (arg == "--no-save")
+        {
+            options.no_save = true;
         }
         else if (arg == "--trace")
         {
@@ -588,6 +627,90 @@ int main(int argc, char **argv)
         apu.ClearSamples();
         apu.SetRecording(options.audio_out_path.has_value());
 
+        const std::string save_path =
+            options.save_file.value_or(options.rom_path + ".sav");
+
+        if (system->GetBus().GetCartridge().HasBattery() && !options.no_save)
+        {
+            auto load_result = system->GetBus().GetCartridge().LoadBatteryRam(save_path);
+            if (!load_result)
+            {
+                std::println(stderr, "Error: {}", load_result.error());
+                return EXIT_FAILURE;
+            }
+        }
+
+        if (options.state_in_path)
+        {
+            std::ifstream in(*options.state_in_path, std::ios::binary);
+            if (!in)
+            {
+                std::println(stderr, "Error: Could not open save state {}",
+                             *options.state_in_path);
+                return EXIT_FAILURE;
+            }
+            const std::vector<Byte> state_bytes{
+                std::istreambuf_iterator<char>(in),
+                std::istreambuf_iterator<char>()};
+            if (in.bad())
+            {
+                std::println(stderr, "Error: Could not read save state {}",
+                             *options.state_in_path);
+                return EXIT_FAILURE;
+            }
+            auto load_result = system->LoadState(state_bytes);
+            if (!load_result)
+            {
+                std::println(stderr, "Error: Failed to load save state {}: {}",
+                             *options.state_in_path, load_result.error());
+                return EXIT_FAILURE;
+            }
+            std::println("Loaded save state from {}", *options.state_in_path);
+        }
+
+        auto finish = [&]() -> bool {
+            bool ok = true;
+            Cartridge &loaded_cartridge = system->GetBus().GetCartridge();
+            if (loaded_cartridge.HasBattery() && !options.no_save)
+            {
+                auto save_result = loaded_cartridge.SaveBatteryRam(save_path);
+                if (!save_result)
+                {
+                    std::println(stderr, "Error: {}", save_result.error());
+                    ok = false;
+                }
+            }
+            if (options.state_out_path)
+            {
+                const std::vector<Byte> state_bytes = system->SaveState();
+                std::ofstream out(*options.state_out_path,
+                                  std::ios::binary | std::ios::trunc);
+                if (!out)
+                {
+                    std::println(stderr, "Error: Could not open save state {} for writing",
+                                 *options.state_out_path);
+                    ok = false;
+                }
+                else
+                {
+                    out.write(reinterpret_cast<const char *>(state_bytes.data()),
+                              static_cast<std::streamsize>(state_bytes.size()));
+                    out.flush();
+                    if (!out)
+                    {
+                        std::println(stderr, "Error: Could not write save state {}",
+                                     *options.state_out_path);
+                        ok = false;
+                    }
+                    else
+                    {
+                        std::println("Wrote save state to {}", *options.state_out_path);
+                    }
+                }
+            }
+            return ok;
+        };
+
         if (options.interactive)
         {
             std::vector<StereoSample> recorded_samples;
@@ -598,7 +721,7 @@ int main(int argc, char **argv)
                 WriteAudioSamples(recorded_samples, system->GetBus().GetAPU().SampleRate(),
                                   *options.audio_out_path);
             }
-            return EXIT_SUCCESS;
+            return finish() ? EXIT_SUCCESS : EXIT_FAILURE;
         }
 
         for (unsigned frame = 0; frame < options.frames; ++frame)
@@ -640,6 +763,10 @@ int main(int argc, char **argv)
         }
         std::println("Ran {} frame(s). PC={}", options.frames,
                      ToHex(system->GetCPU().registers.pc));
+        if (!finish())
+        {
+            return EXIT_FAILURE;
+        }
     }
     catch (const std::exception &exception)
     {

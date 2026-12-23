@@ -3,10 +3,12 @@
 #include <array>
 #include <cstddef>
 #include <expected>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <vector>
 
+#include "state.hpp"
 #include "types.hpp"
 
 enum class CartridgeType : Byte
@@ -51,6 +53,8 @@ struct HeaderChecksum
 class Cartridge
 {
 public:
+    Cartridge() noexcept;
+
     [[nodiscard]] static std::expected<Cartridge, std::string>
     Load(std::string_view filepath) noexcept;
     [[nodiscard]] static std::expected<Cartridge, std::string>
@@ -70,13 +74,36 @@ public:
     [[nodiscard]] std::size_t RamSize() const noexcept { return ram_.size(); }
     [[nodiscard]] bool HasBattery() const noexcept;
     [[nodiscard]] const HeaderChecksum &Checksum() const noexcept { return checksum_; }
+    [[nodiscard]] bool HasRtc() const noexcept;
     [[nodiscard]] std::string GetInfo() const;
+
+    // Battery-backed RAM persistence. Missing files are ignored on load;
+    // truncated/oversized files load min(file size, RAM size) bytes. Saves are
+    // written atomically via a temporary file. MBC3 RTC state is stored in a
+    // companion `<path>.rtc` file for RTC-capable cartridges.
+    [[nodiscard]] std::expected<void, std::string>
+    LoadBatteryRam(std::string_view path);
+    [[nodiscard]] std::expected<void, std::string>
+    SaveBatteryRam(std::string_view path) const;
+
+    // Wall-clock source (seconds since epoch) for the MBC3 RTC. The default uses
+    // std::chrono::system_clock. Changing the source re-anchors the RTC at the
+    // new source's current time without altering the live RTC registers.
+    void SetRtcTimeSource(std::function<std::int64_t()> time_source);
+
+    // Save-state support.
+    [[nodiscard]] CartridgeState CaptureState() const;
+    void RestoreState(const CartridgeState &state) noexcept;
+    [[nodiscard]] RomIdentity Identity() const noexcept;
 
 private:
     static Cartridge FromRom(std::vector<Byte> rom);
 
     void Initialize();
-    void AdvanceRtc() noexcept;
+    [[nodiscard]] std::int64_t ReadClock() const noexcept;
+    void SyncRtc() const noexcept;
+    void AdvanceRtcBy(std::int64_t seconds) const noexcept;
+    void WriteRtcRegister(std::size_t index, Byte value) noexcept;
     [[nodiscard]] std::size_t RomBankCount() const noexcept;
     [[nodiscard]] bool HasRam() const noexcept;
     [[nodiscard]] std::size_t MapRamOffset(Word address) const noexcept;
@@ -95,16 +122,19 @@ private:
     Byte bank_high_ = 0;
     Byte mode_ = 0;
 
-    // MBC2 banking state.
+    // MBC2 banking state (RAM has 512 4-bit entries stored one per byte).
     Byte mbc2_rom_bank_ = 1;
 
-    // MBC3 banking state and simplified RTC.
+    // MBC3 banking state and wall-clock driven RTC.
     Byte mbc3_rom_bank_ = 1;
     Byte mbc3_ram_rtc_select_ = 0;
     bool rtc_latch_armed_ = false;
     // Live and latched RTC registers: seconds, minutes, hours, day low, day high.
-    std::array<Byte, 5> rtc_regs_{};
+    // Day high bits: bit0 = day bit 8, bit6 = halt, bit7 = day carry.
+    mutable std::array<Byte, 5> rtc_regs_{};
     std::array<Byte, 5> rtc_latched_{};
+    mutable std::int64_t rtc_anchor_time_ = 0;
+    std::function<std::int64_t()> rtc_time_source_;
 
     // MBC5 banking state.
     Word mbc5_rom_bank_ = 0;

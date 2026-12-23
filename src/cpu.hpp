@@ -1,6 +1,7 @@
 #pragma once
 
 #include "memory.hpp"
+#include "state.hpp"
 #include "types.hpp"
 
 struct Flags
@@ -56,6 +57,9 @@ public:
 
     // Execute one instruction (or service a pending interrupt). Returns T-cycles consumed.
     unsigned Step(Memory &memory) noexcept;
+
+    [[nodiscard]] CpuState CaptureState() const noexcept;
+    void RestoreState(const CpuState &state) noexcept;
 
 private:
     enum class Reg8 : unsigned
