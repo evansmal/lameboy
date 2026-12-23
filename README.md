@@ -9,7 +9,11 @@ A Game Boy (DMG) emulator written in modern C++23.
 - Complete SM83 CPU: all unprefixed and CB-prefixed opcodes, flags, interrupts,
   EI delay, DI, RETI and HALT.
 - Memory bus: ROM/RAM banking via cartridge, VRAM, WRAM, echo RAM, OAM, HRAM,
-  IO registers, OAM DMA, IE/IF and serial output capture.
+  IO registers, OAM DMA, IE/IF and serial output capture. OAM DMA is
+  cycle-stepped (1 M-cycle startup delay plus 160 M-cycle byte transfers),
+  locks CPU OAM access while active, supports restart, and mirrors DMG DMA
+  sources at 0xFE00-0xFFFF into WRAM. CPU OAM access is also blocked during
+  PPU modes 2 and 3 (reads return 0xFF, writes are ignored).
 - Cartridges: ROM-only, MBC1, MBC2 (with 512x4-bit nibble RAM), MBC3 (with a
   real wall-clock driven RTC) and MBC5. Battery-backed RAM and MBC3 RTC state
   persist to `.sav` files.
@@ -17,7 +21,13 @@ A Game Boy (DMG) emulator written in modern C++23.
   cartridge banking/RAM/RTC) with a versioned, checksummed binary format and
   ROM identity validation.
 - PPU: background, window, sprites (8x8 and 8x16, flips, palettes, priority,
-  10-per-line limit), LY/LYC/STAT/VBlank interrupts and mode timing.
+  10-per-line limit), LY/LYC/STAT/VBlank interrupts and mode timing. The STAT
+  interrupt line is shared and edge-triggered (including STAT blocking and
+  retained LY=LYC comparison across LCD off/on). Rendering is incremental
+  during mode 3 so mid-scanline SCX/SCY/LCDC/palette/WX/WY changes affect
+  subsequent pixels; mode 3 length is
+  `172 + (SCX & 7) + 6 * selected_sprites` dots within a fixed 456-dot line.
+  The DMG OAM row-corruption side effect for mode 2/3 writes is not modelled.
 - Timer (DIV/TIMA/TMA/TAC) and joypad.
 - Optional DMG boot ROM execution: loads a custom 256-byte boot ROM, starts in
   the pre-boot power-on state, maps it over 0x0000-0x00FF and unmaps it when
@@ -216,9 +226,10 @@ ctest --test-dir build --output-on-failure
 ```
 
 This runs unit tests for the CPU, cartridge (ROM-only, MBC1/MBC2/MBC3/MBC5,
-wall-clock RTC), PPU, timer/joypad, boot ROM loading/execution, the keymap
-parser and the APU, plus an integration test that boots Pokemon Blue and plays
-through Tetris from the title screen into gameplay. It also runs a golden regression test that
+wall-clock RTC), PPU, timer/joypad, bus/OAM DMA behavior, boot ROM
+loading/execution, the keymap parser and the APU, plus an integration test that
+boots Pokemon Blue and plays through Tetris from the title screen into
+gameplay. It also runs a golden regression test that
 compares FNV-1a 64-bit hashes of the 160x144 framebuffer for the Tetris title
 screen, Tetris gameplay reached with Start presses, and the Pokemon Blue intro
 screen against hardcoded expected values. Save-state and battery-save tests

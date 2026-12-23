@@ -132,6 +132,10 @@ void TestOamAddressing()
     System system(LoadRom("roms/Tetris.gb"));
     Bus &bus = system.GetBus();
 
+    // CPU OAM access is blocked in PPU mode 2/3, so disable the LCD first to
+    // exercise the OAM address decoding directly.
+    bus.Write(0xFF40, 0x00);
+
     constexpr std::size_t kOamSize = 0xA0;
     std::array<Byte, kOamSize> expected{};
     for (std::size_t i = 0; i < kOamSize; ++i)

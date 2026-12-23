@@ -48,6 +48,7 @@ public:
     }
     [[nodiscard]] APU &GetAPU() noexcept { return apu_; }
     [[nodiscard]] const APU &GetAPU() const noexcept { return apu_; }
+    [[nodiscard]] bool DmaActive() const noexcept { return dma_active_; }
 
     // Output captured from serial transfers (Blargg test ROMs etc.).
     [[nodiscard]] const std::string &SerialOutput() const noexcept { return serial_output_; }
@@ -63,6 +64,9 @@ private:
     Byte ReadIo(Word address) noexcept;
     void WriteIo(Word address, Byte value) noexcept;
     void StartDma(Byte value) noexcept;
+    void AdvanceDma(unsigned cycles) noexcept;
+    void StepDmaMcycle() noexcept;
+    [[nodiscard]] bool CpuOamBlocked() const noexcept;
 
     Cartridge cartridge_;
     std::optional<BootRom> boot_rom_;
@@ -83,5 +87,13 @@ private:
     Byte serial_data_ = 0;
     Byte serial_control_ = 0;
     Byte dma_register_ = 0;
+
+    // OAM DMA state: one M-cycle startup delay followed by 160 M-cycle byte
+    // transfers. `dma_accumulator_` counts T-cycles toward the next M-cycle.
+    bool dma_active_ = false;
+    Byte dma_startup_mcycles_ = 0;
+    Word dma_index_ = 0;
+    Byte dma_accumulator_ = 0;
+
     std::string serial_output_;
 };

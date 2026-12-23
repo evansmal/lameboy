@@ -47,6 +47,10 @@ add_executable(test-timer-joypad test/test_timer_joypad.cpp)
 target_link_libraries(test-timer-joypad PRIVATE liblameboy)
 add_test(NAME timer-joypad COMMAND test-timer-joypad)
 
+add_executable(test-bus test/test_bus.cpp)
+target_link_libraries(test-bus PRIVATE liblameboy)
+add_test(NAME bus COMMAND test-bus)
+
 add_executable(test-integration test/test_integration.cpp)
 target_link_libraries(test-integration PRIVATE liblameboy)
 add_test(NAME integration COMMAND test-integration WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})

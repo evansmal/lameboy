@@ -1,5 +1,6 @@
 #include "bus.hpp"
 
+#include <algorithm>
 #include <utility>
 
 namespace
@@ -63,6 +64,10 @@ void Bus::Reset() noexcept
     serial_data_ = 0;
     serial_control_ = 0;
     dma_register_ = 0;
+    dma_active_ = false;
+    dma_startup_mcycles_ = 0;
+    dma_index_ = 0;
+    dma_accumulator_ = 0;
     serial_output_.clear();
     if (boot_rom_enabled_)
     {
@@ -105,6 +110,10 @@ Byte Bus::Read(Word address) noexcept
     }
     if (address <= kOamEnd)
     {
+        if (CpuOamBlocked())
+        {
+            return 0xFF;
+        }
         return oam_[address - kOamStart];
     }
     if (address < kIoStart)
@@ -151,6 +160,13 @@ void Bus::Write(Word address, Byte value) noexcept
     }
     if (address <= kOamEnd)
     {
+        // DMG OAM access restrictions: writes during mode 2/3 or OAM DMA are
+        // ignored. The separate DMG OAM row-corruption side effect is not
+        // modelled.
+        if (CpuOamBlocked())
+        {
+            return;
+        }
         oam_[address - kOamStart] = value;
         return;
     }
@@ -192,6 +208,12 @@ void Bus::Tick(unsigned cycles) noexcept
     timer_.Tick(cycles);
     ppu_.Tick(cycles);
     apu_.Tick(cycles);
+    AdvanceDma(cycles);
+}
+
+bool Bus::CpuOamBlocked() const noexcept
+{
+    return dma_active_ || ppu_.BlocksCpuOamAccess();
 }
 
 Byte Bus::ReadIo(Word address) noexcept
@@ -287,11 +309,61 @@ void Bus::WriteIo(Word address, Byte value) noexcept
 
 void Bus::StartDma(Byte value) noexcept
 {
+    // Hardware models DMA as a 1 M-cycle startup delay followed by 160
+    // M-cycles that copy one byte per cycle from (value << 8) + i into OAM.
+    // Writing FF46 while a transfer is active restarts it from byte 0.
     dma_register_ = value;
-    const Word source = static_cast<Word>(value) << 8;
-    for (Word i = 0; i < oam_.size(); ++i)
+    dma_active_ = true;
+    dma_startup_mcycles_ = 1;
+    dma_index_ = 0;
+    dma_accumulator_ = 0;
+}
+
+void Bus::AdvanceDma(unsigned cycles) noexcept
+{
+    if (!dma_active_)
     {
-        oam_[i] = Read(static_cast<Word>(source + i));
+        return;
+    }
+
+    unsigned remaining = cycles;
+    while (remaining > 0 && dma_active_)
+    {
+        const unsigned to_next_mcycle = 4u - dma_accumulator_;
+        const unsigned step = std::min(remaining, to_next_mcycle);
+        dma_accumulator_ = static_cast<Byte>(dma_accumulator_ + step);
+        remaining -= step;
+
+        if (dma_accumulator_ == 4u)
+        {
+            dma_accumulator_ = 0;
+            StepDmaMcycle();
+        }
+    }
+}
+
+void Bus::StepDmaMcycle() noexcept
+{
+    if (dma_startup_mcycles_ > 0)
+    {
+        --dma_startup_mcycles_;
+        return;
+    }
+
+    const Word source = static_cast<Word>(
+        (static_cast<unsigned>(dma_register_) << 8) + static_cast<unsigned>(dma_index_));
+    // On DMG the DMA source bus maps the FE00-FFFF range to DE00-DFFF
+    // (the corresponding WRAM area), so sources >= 0xFE00 mirror WRAM.
+    const Word readAddress = source >= kOamStart
+                                 ? static_cast<Word>(source - 0x2000u)
+                                 : source;
+    oam_[dma_index_] = Read(readAddress);
+
+    ++dma_index_;
+    if (dma_index_ == oam_.size())
+    {
+        dma_active_ = false;
+        dma_accumulator_ = 0;
     }
 }
 
@@ -308,6 +380,10 @@ BusState Bus::CaptureState() const
     state.serial_data = serial_data_;
     state.serial_control = serial_control_;
     state.dma_register = dma_register_;
+    state.dma_active = dma_active_;
+    state.dma_startup_mcycles = dma_startup_mcycles_;
+    state.dma_index = dma_index_;
+    state.dma_accumulator = dma_accumulator_;
     state.boot_rom_enabled = boot_rom_enabled_;
     state.serial_output = serial_output_;
     state.ppu = ppu_.CaptureState();
@@ -330,6 +406,10 @@ void Bus::RestoreState(const BusState &state) noexcept
     serial_data_ = state.serial_data;
     serial_control_ = state.serial_control;
     dma_register_ = state.dma_register;
+    dma_active_ = state.dma_active;
+    dma_startup_mcycles_ = state.dma_startup_mcycles;
+    dma_index_ = state.dma_index;
+    dma_accumulator_ = state.dma_accumulator;
     boot_rom_enabled_ = state.boot_rom_enabled;
     serial_output_ = state.serial_output;
     ppu_.RestoreState(state.ppu);

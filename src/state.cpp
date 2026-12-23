@@ -448,6 +448,10 @@ std::vector<Byte> SerializeState(const SystemState &state)
         payload.WriteU8(bus.serial_data);
         payload.WriteU8(bus.serial_control);
         payload.WriteU8(bus.dma_register);
+        payload.WriteBool(bus.dma_active);
+        payload.WriteU8(bus.dma_startup_mcycles);
+        payload.WriteU16(bus.dma_index);
+        payload.WriteU8(bus.dma_accumulator);
         payload.WriteBool(bus.boot_rom_enabled);
         payload.WriteString(bus.serial_output);
         AppendSection(out, "BUS ", kSectionVersion, payload.TakeData());
@@ -472,6 +476,25 @@ std::vector<Byte> SerializeState(const SystemState &state)
         payload.WriteU8(ppu.window_line);
         payload.WriteBool(ppu.frame_complete);
         payload.WriteBool(ppu.lyc_coincidence);
+        payload.WriteBool(ppu.stat_line);
+        payload.WriteU32(ppu.selected_sprite_count);
+        for (const PpuSpriteState &sprite : ppu.selected_sprites)
+        {
+            payload.WriteU8(sprite.x);
+            payload.WriteU8(sprite.tile);
+            payload.WriteU8(sprite.flags);
+            payload.WriteU8(sprite.row);
+            payload.WriteU8(sprite.oam_index);
+            payload.WriteU8(sprite.height);
+        }
+        for (const std::uint32_t due : ppu.pixel_due)
+        {
+            payload.WriteU32(due);
+        }
+        payload.WriteU32(ppu.next_pixel);
+        payload.WriteU32(ppu.mode3_end);
+        payload.WriteU8(ppu.render_line);
+        payload.WriteBool(ppu.window_shown_this_line);
         payload.WriteBytes(ppu.framebuffer);
         AppendSection(out, "PPU ", kSectionVersion, payload.TakeData());
     }
@@ -664,8 +687,27 @@ DeserializeState(std::span<const Byte> data)
             bus.serial_data = section.ReadU8();
             bus.serial_control = section.ReadU8();
             bus.dma_register = section.ReadU8();
+            bus.dma_active = section.ReadBool();
+            bus.dma_startup_mcycles = section.ReadU8();
+            bus.dma_index = section.ReadU16();
+            bus.dma_accumulator = section.ReadU8();
             bus.boot_rom_enabled = section.ReadBool();
             bus.serial_output = section.ReadString();
+            if (section.Ok())
+            {
+                if (bus.dma_index > 0xA0)
+                {
+                    section.Fail("invalid OAM DMA index");
+                }
+                else if (bus.dma_startup_mcycles > 1)
+                {
+                    section.Fail("invalid OAM DMA startup delay");
+                }
+                else if (bus.dma_accumulator >= 4)
+                {
+                    section.Fail("invalid OAM DMA accumulator");
+                }
+            }
         }
         else if (tag == "PPU ")
         {
@@ -691,6 +733,25 @@ DeserializeState(std::span<const Byte> data)
             ppu.window_line = section.ReadU8();
             ppu.frame_complete = section.ReadBool();
             ppu.lyc_coincidence = section.ReadBool();
+            ppu.stat_line = section.ReadBool();
+            ppu.selected_sprite_count = section.ReadU32();
+            for (PpuSpriteState &sprite : ppu.selected_sprites)
+            {
+                sprite.x = section.ReadU8();
+                sprite.tile = section.ReadU8();
+                sprite.flags = section.ReadU8();
+                sprite.row = section.ReadU8();
+                sprite.oam_index = section.ReadU8();
+                sprite.height = section.ReadU8();
+            }
+            for (std::uint32_t &due : ppu.pixel_due)
+            {
+                due = section.ReadU32();
+            }
+            ppu.next_pixel = section.ReadU32();
+            ppu.mode3_end = section.ReadU32();
+            ppu.render_line = section.ReadU8();
+            ppu.window_shown_this_line = section.ReadBool();
             section.ReadBytes(ppu.framebuffer);
             if (section.Ok())
             {
@@ -705,6 +766,18 @@ DeserializeState(std::span<const Byte> data)
                 else if (ppu.ly >= kMaxPpuLy)
                 {
                     section.Fail("invalid PPU LY value");
+                }
+                else if (ppu.selected_sprite_count > ppu.selected_sprites.size())
+                {
+                    section.Fail("invalid PPU sprite count");
+                }
+                else if (ppu.next_pixel > 160 || ppu.mode3_end > kMaxPpuDots)
+                {
+                    section.Fail("invalid PPU rendering position");
+                }
+                else if (ppu.render_line >= kMaxPpuLy)
+                {
+                    section.Fail("invalid PPU render line");
                 }
             }
         }
