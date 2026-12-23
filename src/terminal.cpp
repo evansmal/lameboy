@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <format>
@@ -111,16 +113,19 @@ bool Terminal::UpdateSize() noexcept
     return true;
 }
 
-std::vector<Key> Terminal::PollKeys()
+std::vector<std::string> Terminal::PollKeys()
 {
-    std::vector<Key> keys;
+    std::vector<std::string> keys;
 
-    std::array<char, 64> buffer{};
+    std::array<char, 128> buffer{};
     ssize_t count = 0;
     while ((count = ::read(STDIN_FILENO, buffer.data(), buffer.size())) > 0)
     {
         pending_.append(buffer.data(), static_cast<std::size_t>(count));
     }
+
+    const auto now = std::chrono::steady_clock::now();
+    constexpr auto kLoneEscapeTimeout = std::chrono::milliseconds(30);
 
     std::size_t i = 0;
     while (i < pending_.size())
@@ -130,80 +135,99 @@ std::vector<Key> Terminal::PollKeys()
         {
             if (i + 1 >= pending_.size())
             {
-                break;
-            }
-            if (pending_[i + 1] == '[')
-            {
-                if (i + 2 >= pending_.size())
+                // Could be a lone Escape press or the start of an arrow-key
+                // sequence split across reads. Wait briefly before deciding.
+                if (!pending_escape_)
+                {
+                    pending_escape_ = true;
+                    pending_escape_since_ = now;
+                    break;
+                }
+                if (now - pending_escape_since_ < kLoneEscapeTimeout)
                 {
                     break;
                 }
-                const char code = pending_[i + 2];
-                i += 3;
-                switch (code)
+                keys.emplace_back("escape");
+                ++i;
+                pending_escape_ = false;
+                continue;
+            }
+            pending_escape_ = false;
+            const char next = pending_[i + 1];
+            if (next == '[' || next == 'O')
+            {
+                // CSI/SS3 sequence: consume up to and including the final byte.
+                std::size_t j = i + 2;
+                while (j < pending_.size())
+                {
+                    const auto candidate = static_cast<unsigned char>(pending_[j]);
+                    if (candidate >= 0x40 && candidate <= 0x7E)
+                    {
+                        break;
+                    }
+                    ++j;
+                }
+                if (j >= pending_.size())
+                {
+                    break;
+                }
+                switch (pending_[j])
                 {
                 case 'A':
-                    keys.push_back(Key::Up);
+                    keys.emplace_back("up");
                     break;
                 case 'B':
-                    keys.push_back(Key::Down);
+                    keys.emplace_back("down");
                     break;
                 case 'C':
-                    keys.push_back(Key::Right);
+                    keys.emplace_back("right");
                     break;
                 case 'D':
-                    keys.push_back(Key::Left);
+                    keys.emplace_back("left");
                     break;
                 default:
                     break;
                 }
+                i = j + 1;
+                continue;
             }
-            else
-            {
-                ++i;
-            }
+            keys.emplace_back("escape");
+            ++i;
             continue;
         }
 
         ++i;
-        if (character == 'q' || character == 'Q' || character == 0x03)
+        if (character == 0x03)
         {
-            keys.push_back(Key::Quit);
+            keys.emplace_back(kTerminalInterruptToken);
         }
         else if (character == '\r' || character == '\n')
         {
-            keys.push_back(Key::Start);
+            keys.emplace_back("enter");
+        }
+        else if (character == ' ')
+        {
+            keys.emplace_back("space");
         }
         else if (character == 0x7F || character == 0x08)
         {
-            keys.push_back(Key::Select);
+            keys.emplace_back("backspace");
         }
-        else if (character == 'z' || character == 'Z' || character == 'j' || character == 'J')
+        else if (character == '\t')
         {
-            keys.push_back(Key::A);
+            keys.emplace_back("tab");
         }
-        else if (character == 'x' || character == 'X' || character == 'k' || character == 'K')
+        else if (character >= 0x21 && character <= 0x7E)
         {
-            keys.push_back(Key::B);
-        }
-        else if (character == 'w' || character == 'W')
-        {
-            keys.push_back(Key::Up);
-        }
-        else if (character == 's' || character == 'S')
-        {
-            keys.push_back(Key::Down);
-        }
-        else if (character == 'a' || character == 'A')
-        {
-            keys.push_back(Key::Left);
-        }
-        else if (character == 'd' || character == 'D')
-        {
-            keys.push_back(Key::Right);
+            const char lowered = static_cast<char>(std::tolower(character));
+            keys.emplace_back(1, lowered);
         }
     }
     pending_.erase(0, i);
+    if (pending_.empty())
+    {
+        pending_escape_ = false;
+    }
     return keys;
 }
 

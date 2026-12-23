@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <span>
 #include <string>
 #include <string_view>
@@ -8,18 +9,9 @@
 
 #include "ppu.hpp"
 
-enum class Key
-{
-    Up,
-    Down,
-    Left,
-    Right,
-    A,
-    B,
-    Start,
-    Select,
-    Quit,
-};
+// Token returned for Ctrl-C. Ctrl-C always exits interactive mode and is not
+// configurable through --keymap.
+inline constexpr std::string_view kTerminalInterruptToken = "ctrl-c";
 
 class Terminal
 {
@@ -36,7 +28,10 @@ public:
     void Enter();
     void Restore();
 
-    [[nodiscard]] std::vector<Key> PollKeys();
+    // Returns normalized key tokens: lowercase printable characters, arrow
+    // keys as "up"/"down"/"left"/"right", and named keys such as "enter",
+    // "space", "backspace", "tab" and "escape".
+    [[nodiscard]] std::vector<std::string> PollKeys();
     void Render(std::span<const Byte> framebuffer, std::string_view status);
 
 private:
@@ -52,6 +47,8 @@ private:
     bool has_last_frame_ = false;
     bool force_clear_ = true;
     bool showing_small_message_ = false;
+    bool pending_escape_ = false;
+    std::chrono::steady_clock::time_point pending_escape_since_{};
     int width_ = 80;
     int height_ = 24;
 };
