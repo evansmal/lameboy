@@ -68,6 +68,7 @@ public:
     [[nodiscard]] CartridgeType Type() const noexcept { return type_; }
     [[nodiscard]] std::size_t RomSize() const noexcept { return rom_.size(); }
     [[nodiscard]] std::size_t RamSize() const noexcept { return ram_.size(); }
+    [[nodiscard]] bool HasBattery() const noexcept;
     [[nodiscard]] const HeaderChecksum &Checksum() const noexcept { return checksum_; }
     [[nodiscard]] std::string GetInfo() const;
 
@@ -86,11 +87,16 @@ private:
     CartridgeType type_ = CartridgeType::RomOnly;
     HeaderChecksum checksum_{};
 
-    // MBC1 banking state.
+    // Shared RAM enable latch (MBC1/MBC2/MBC3/MBC5).
     bool ram_enabled_ = false;
+
+    // MBC1 banking state.
     Byte rom_bank_low_ = 1;
     Byte bank_high_ = 0;
     Byte mode_ = 0;
+
+    // MBC2 banking state.
+    Byte mbc2_rom_bank_ = 1;
 
     // MBC3 banking state and simplified RTC.
     Byte mbc3_rom_bank_ = 1;

@@ -24,7 +24,11 @@ public:
 
     explicit PPU(PpuMemory &memory) noexcept;
 
+    // Post-boot DMG state (LCD enabled, standard palettes and scroll).
     void Reset() noexcept;
+    // Powered-off power-on state (LCD disabled, zeroed palettes/scroll, blank
+    // white framebuffer).
+    void ResetPreBoot() noexcept;
 
     // Advance the PPU by `cycles` T-cycles.
     void Tick(unsigned cycles) noexcept;

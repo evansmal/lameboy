@@ -990,19 +990,118 @@ void TestMbc5Banking()
     CHECK_EQ(noRam.ReadRam(0xA000), 0xFF);
 }
 
+void TestMbc2BankingAndRam()
+{
+    // 64 KiB = 4 banks. Header RAM size code 0 still yields built-in 512 bytes.
+    auto rom = BuildRom(0x10000, CartridgeType::Mbc2, 1, 0, "MBC2");
+    Cartridge cart = FromBytesOk(std::move(rom));
+    CHECK_EQ(cart.RamSize(), 512);
+    CHECK(!cart.HasBattery());
+
+    // Fixed bank 0 for 0x0000-0x3FFF; initial switchable bank is 1.
+    CHECK_EQ(cart.Read(0x0000), kBank0Fill);
+    CHECK_EQ(cart.Read(0x3FFF), kBank0Fill);
+    CHECK_EQ(cart.Read(0x4000), ExpectedBankByte(1));
+    CHECK_EQ(cart.Read(0x7FFF), ExpectedBankByte(1));
+
+    // RAM is disabled initially; A8=1 write selects ROM bank without enabling RAM.
+    CHECK_EQ(cart.ReadRam(0xA000), 0xFF);
+    cart.WriteRam(0xA000, 0x0A);
+    CHECK_EQ(cart.ReadRam(0xA000), 0xFF);
+    cart.Write(0x0100, 2); // A8=1 -> ROM bank register.
+    CHECK_EQ(cart.Read(0x4000), ExpectedBankByte(2));
+    CHECK_EQ(cart.ReadRam(0xA000), 0xFF);
+    CHECK_EQ(cart.Read(0x0000), kBank0Fill);
+    CHECK_EQ(cart.Read(0x3FFF), kBank0Fill);
+
+    // A8=0 write enables RAM on low nibble 0x0A.
+    cart.Write(0x0000, 0x0A);
+    CHECK_EQ(cart.ReadRam(0xA000), 0xF0);
+
+    // RAM stores low nibbles and reads back 0xF0 | nibble.
+    cart.WriteRam(0xA000, 0xAB);
+    CHECK_EQ(cart.ReadRam(0xA000), 0xFB);
+    cart.WriteRam(0xA001, 0x75);
+    CHECK_EQ(cart.ReadRam(0xA001), 0xF5);
+    CHECK_EQ(cart.ReadRam(0xA000), 0xFB);
+
+    // 512-byte RAM mirrors through the 8 KiB window via index & 0x1FF.
+    CHECK_EQ(cart.ReadRam(0xA200), 0xFB);
+    cart.WriteRam(0xBFFF, 0x09);
+    CHECK_EQ(cart.ReadRam(0xBFFF), 0xF9);
+    CHECK_EQ(cart.ReadRam(0xA1FF), 0xF9);
+    cart.WriteRam(0xA200, 0x03);
+    CHECK_EQ(cart.ReadRam(0xA000), 0xF3);
+    CHECK_EQ(cart.ReadRam(0xA200), 0xF3);
+
+    // A8=0 write with other low nibble disables RAM; writes are ignored.
+    cart.Write(0x0200, 0x0B);
+    CHECK_EQ(cart.ReadRam(0xA000), 0xFF);
+    cart.WriteRam(0xA000, 0x0E);
+    CHECK_EQ(cart.ReadRam(0xA000), 0xFF);
+    CHECK_EQ(cart.Read(0x4000), ExpectedBankByte(2)); // Bank select unchanged.
+    cart.Write(0x0000, 0xFA); // Low nibble 0x0A enables.
+    CHECK_EQ(cart.ReadRam(0xA000), 0xF3); // Earlier value preserved.
+
+    // Register selection uses address bit 8 across 0x0000-0x3FFF.
+    cart.Write(0x2100, 0x03); // A8=1 -> bank select.
+    CHECK_EQ(cart.Read(0x4000), ExpectedBankByte(3));
+    CHECK_EQ(cart.ReadRam(0xA000), 0xF3); // RAM enable untouched.
+    cart.Write(0x2200, 0x00); // A8=0 -> RAM disable, not bank select.
+    CHECK_EQ(cart.ReadRam(0xA000), 0xFF);
+    CHECK_EQ(cart.Read(0x4000), ExpectedBankByte(3));
+
+    // Low 4 bits only; 0 maps to 1; masked to available banks.
+    cart.Write(0x0100, 0x00);
+    CHECK_EQ(cart.Read(0x4000), ExpectedBankByte(1));
+    cart.Write(0x0100, 0xF2);
+    CHECK_EQ(cart.Read(0x4000), ExpectedBankByte(2));
+    cart.Write(0x0100, 0x07); // 7 masked to 3.
+    CHECK_EQ(cart.Read(0x4000), ExpectedBankByte(3));
+    cart.Write(0x0100, 0x04); // Masked to 0 -> 1.
+    CHECK_EQ(cart.Read(0x4000), ExpectedBankByte(1));
+
+    // Writes in 0x4000-0x7FFF are ignored on MBC2.
+    cart.Write(0x4100, 0x02);
+    CHECK_EQ(cart.Read(0x4000), ExpectedBankByte(1));
+
+    // Out-of-window RAM accesses are safe.
+    CHECK_EQ(cart.ReadRam(0x9FFF), 0xFF);
+    CHECK_EQ(cart.ReadRam(0xC000), 0xFF);
+    cart.WriteRam(0x9FFF, 0x77);
+    cart.WriteRam(0xC000, 0x77);
+    cart.Write(0x0000, 0x0A);
+    CHECK_EQ(cart.ReadRam(0xA000), 0xF3);
+
+    // 256 KiB (16 banks): all four bank bits are used, upper bits ignored.
+    auto bigRom = BuildRom(0x40000, CartridgeType::Mbc2, 4, 0, "MBC2BIG");
+    Cartridge big = FromBytesOk(std::move(bigRom));
+    big.Write(0x0100, 0x12); // Low nibble 2.
+    CHECK_EQ(big.Read(0x4000), ExpectedBankByte(2));
+    big.Write(0x0100, 0x0F);
+    CHECK_EQ(big.Read(0x4000), ExpectedBankByte(15));
+    big.Write(0x0100, 0x00);
+    CHECK_EQ(big.Read(0x4000), ExpectedBankByte(1));
+
+    // Battery variant reports battery and mirrors MBC2 RAM behavior.
+    auto battRom = BuildRom(0x10000, CartridgeType::Mbc2Battery, 1, 0, "MBC2BAT");
+    Cartridge batt = FromBytesOk(std::move(battRom));
+    CHECK_EQ(batt.RamSize(), 512);
+    CHECK(batt.HasBattery());
+    CHECK_EQ(static_cast<Byte>(batt.Type()), 0x06);
+    CHECK_EQ(batt.ReadRam(0xA000), 0xFF);
+    batt.Write(0x0000, 0x0A);
+    batt.WriteRam(0xA000, 0x5C);
+    CHECK_EQ(batt.ReadRam(0xA000), 0xFC);
+
+    // Nonzero header RAM size codes are ignored for MBC2 (always 512 bytes).
+    auto oddRamRom = BuildRom(0x10000, CartridgeType::Mbc2, 1, 3, "MBC2RAM3");
+    Cartridge oddRam = FromBytesOk(std::move(oddRamRom));
+    CHECK_EQ(oddRam.RamSize(), 512);
+}
+
 void TestFallbackTypes()
 {
-    // MBC2 remains a safe non-banking fallback.
-    auto mbc2Rom = BuildRom(0x8000, CartridgeType::Mbc2, 0, 0, "MBC2FALL");
-    Cartridge mbc2 = FromBytesOk(std::move(mbc2Rom));
-    CHECK_EQ(mbc2.Read(0x0100), kBank0Fill);
-    mbc2.Write(0x0000, 0x0A);
-    mbc2.Write(0x2000, 0x02);
-    CHECK_EQ(mbc2.Read(0x4000), ExpectedBankByte(1));
-    CHECK_EQ(mbc2.ReadRam(0xA000), 0xFF);
-    mbc2.WriteRam(0xA000, 0x12);
-    CHECK_EQ(mbc2.ReadRam(0xA000), 0xFF);
-
     // Unknown cartridge type byte is handled safely and reported.
     auto unknownRom =
         BuildRom(0x8000, static_cast<CartridgeType>(0x99), 0, 0, "UNKNOWN");
@@ -1058,6 +1157,7 @@ int main()
     TestMbc3RomBanking();
     TestMbc3RamAndRtc();
     TestMbc5Banking();
+    TestMbc2BankingAndRam();
     TestFallbackTypes();
     TestAccessBounds();
 

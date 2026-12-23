@@ -49,7 +49,10 @@ public:
     bool stopped = false;
 
     CPU() noexcept;
+    // Post-boot register state (PC=0x0100, standard DMG boot register values).
     void Reset() noexcept;
+    // Power-on state before the boot ROM runs (PC=0, SP=0, registers cleared).
+    void ResetPreBoot() noexcept;
 
     // Execute one instruction (or service a pending interrupt). Returns T-cycles consumed.
     unsigned Step(Memory &memory) noexcept;

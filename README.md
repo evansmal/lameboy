@@ -8,11 +8,14 @@ A Game Boy (DMG) emulator written in modern C++23.
   EI delay, DI, RETI and HALT.
 - Memory bus: ROM/RAM banking via cartridge, VRAM, WRAM, echo RAM, OAM, HRAM,
   IO registers, OAM DMA, IE/IF and serial output capture.
-- Cartridges: ROM-only, MBC1, MBC3 (simplified RTC) and MBC5 (battery save
-  persistence is not implemented yet).
+- Cartridges: ROM-only, MBC1, MBC2 (built-in 512x4-bit nibble RAM), MBC3
+  (simplified RTC) and MBC5 (battery save persistence is not implemented yet).
 - PPU: background, window, sprites (8x8 and 8x16, flips, palettes, priority,
   10-per-line limit), LY/LYC/STAT/VBlank interrupts and mode timing.
 - Timer (DIV/TIMA/TMA/TAC) and joypad.
+- Optional DMG boot ROM execution: loads a custom 256-byte boot ROM, starts in
+  the pre-boot power-on state, maps it over 0x0000-0x00FF and unmaps it when
+  FF50 is written.
 - Headless frame runner with PPM screenshots and scheduled button presses, plus
   an interactive terminal display.
 
@@ -75,6 +78,18 @@ message and resumes when the terminal is resized.
 Controls: arrow keys or WASD to move, `z`/`j` for A, `x`/`k` for B, Enter for
 Start, Backspace for Select, `q` or Ctrl-C to quit.
 
+Run with a custom DMG boot ROM (must be exactly 256 bytes):
+
+```sh
+./build/lameboy roms/Tetris.gb --boot-rom boot_dmg.bin --frames 600
+```
+
+No boot ROM is bundled with lameboy for copyright reasons. Open-source
+replacement DMG boot ROMs work; without `--boot-rom` the emulator starts
+directly in the standard post-boot state at PC=0x0100. While a boot ROM is
+mapped, reads from FF50 return 0x00; after any write to FF50 (or when no boot
+ROM is loaded) FF50 reads as 0xFF.
+
 Other options: `--trace` prints decoded instructions as they execute and
 `--serial` prints serial port output (useful for test ROMs).
 
@@ -84,20 +99,24 @@ Other options: `--trace` prints decoded instructions as they execute and
 ctest --test-dir build --output-on-failure
 ```
 
-This runs unit tests for the CPU, cartridge (ROM-only, MBC1/MBC3/MBC5), PPU and
-timer/joypad, plus an integration test that boots Pokemon Blue and plays through
-Tetris from the title screen into gameplay.
+This runs unit tests for the CPU, cartridge (ROM-only, MBC1/MBC2/MBC3/MBC5),
+PPU, timer/joypad and boot ROM loading/execution, plus an integration test that
+boots Pokemon Blue and plays through Tetris from the title screen into gameplay.
 
 ## Architecture
 
-- `src/cartridge.*` - ROM header parsing, checksum and MBC1/MBC3/MBC5 banking.
+- `src/bootrom.*` - 256-byte DMG boot ROM loader and validation.
+- `src/cartridge.*` - ROM header parsing, checksum and MBC1/MBC2/MBC3/MBC5
+  banking.
 - `src/cpu.*` - instruction decode/execute and interrupt handling. CPU only sees
   the `Memory` interface (`src/memory.hpp`).
-- `src/bus.*` - memory map, IO registers, DMA, serial capture, forwards register
-  accesses to the PPU/timer/joypad and ticks peripherals.
+- `src/bus.*` - memory map, IO registers, boot ROM mapping/FF50 disable, DMA,
+  serial capture, forwards register accesses to the PPU/timer/joypad and ticks
+  peripherals.
 - `src/ppu.*` - scanline timing and rendering into a 160x144 shade framebuffer.
 - `src/timer.*`, `src/joypad.*` - timer and input peripherals.
-- `src/system.*` - wires CPU and bus together and runs whole frames.
+- `src/system.*` - wires CPU and bus together, selects pre-boot or post-boot
+  start state, and runs whole frames.
 - `src/terminal.*` - ANSI half-block renderer and raw keyboard input for
   `--interactive`.
 - `src/decoder.*`, `src/instructions.hpp` - generated opcode metadata used by

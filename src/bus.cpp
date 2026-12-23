@@ -6,6 +6,7 @@ namespace
 {
 
 constexpr Word kRomWindowEnd = 0x7FFF;
+constexpr Word kBootRomEnd = 0x00FF;
 constexpr Word kVramStart = 0x8000;
 constexpr Word kVramEnd = 0x9FFF;
 constexpr Word kCartRamEnd = 0xBFFF;
@@ -29,11 +30,13 @@ constexpr Word kInterruptFlagsRegister = 0xFF0F;
 constexpr Word kPpuRegisterStart = 0xFF40;
 constexpr Word kPpuRegisterEnd = 0xFF4B;
 constexpr Word kDmaRegister = 0xFF46;
+constexpr Word kBootRomDisableRegister = 0xFF50;
 
 } // namespace
 
-Bus::Bus(Cartridge cartridge)
+Bus::Bus(Cartridge cartridge, std::optional<BootRom> boot_rom)
     : cartridge_(std::move(cartridge)),
+      boot_rom_(std::move(boot_rom)),
       ppu_(*this),
       timer_(),
       joypad_()
@@ -51,13 +54,21 @@ void Bus::Reset() noexcept
     oam_.fill(0);
     hram_.fill(0);
     io_.fill(0xFF);
+    boot_rom_enabled_ = boot_rom_.has_value();
     interrupt_enable_ = 0;
     interrupt_flags_ = 0;
     serial_data_ = 0;
     serial_control_ = 0;
     dma_register_ = 0;
     serial_output_.clear();
-    ppu_.Reset();
+    if (boot_rom_enabled_)
+    {
+        ppu_.ResetPreBoot();
+    }
+    else
+    {
+        ppu_.Reset();
+    }
     timer_.Reset();
     joypad_.Reset();
 }
@@ -66,6 +77,10 @@ Byte Bus::Read(Word address) noexcept
 {
     if (address <= kRomWindowEnd) [[likely]]
     {
+        if (boot_rom_enabled_ && address <= kBootRomEnd)
+        {
+            return (*boot_rom_)[address];
+        }
         return cartridge_.Read(address);
     }
     if (address <= kVramEnd)
@@ -193,6 +208,10 @@ Byte Bus::ReadIo(Word address) noexcept
         return static_cast<Byte>(interrupt_flags_ | 0xE0);
     case kDmaRegister:
         return dma_register_;
+    case kBootRomDisableRegister:
+        // Documented emulator behavior: 0x00 while the boot ROM is mapped,
+        // 0xFF once disabled (and always 0xFF when no boot ROM was loaded).
+        return boot_rom_enabled_ ? 0x00 : 0xFF;
     default:
         break;
     }
@@ -235,6 +254,10 @@ void Bus::WriteIo(Word address, Byte value) noexcept
         return;
     case kDmaRegister:
         StartDma(value);
+        return;
+    case kBootRomDisableRegister:
+        // On DMG, writing any value unmaps the boot ROM.
+        boot_rom_enabled_ = false;
         return;
     default:
         break;
