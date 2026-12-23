@@ -159,7 +159,8 @@ Byte Bus::ReadVram(Word address) noexcept
 
 Byte Bus::ReadOam(Word address) noexcept
 {
-    return oam_[address & 0x9F];
+    const Word offset = address >= kOamStart ? static_cast<Word>(address - kOamStart) : address;
+    return static_cast<std::size_t>(offset) < oam_.size() ? oam_[offset] : 0xFF;
 }
 
 void Bus::RequestInterrupt(Interrupt interrupt) noexcept
